@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { displayName, shorten } from '../../shared/names';
 import type { RoomId } from '../../shared/rooms.config';
 import type { CostSummary } from '../../shared/types';
 import { OfficeCanvas, type OfficeApi } from './components/OfficeCanvas';
 import { LaunchDialog } from './components/LaunchDialog';
 import { PromptDialog } from './components/PromptDialog';
-import { ReportsDialog } from './components/ReportsDialog';
-import { SettingsDialog } from './components/SettingsDialog';
-import { BilliardsDialog } from './components/BilliardsDialog';
+// The bigger dialogs load on first open: they stay out of the main bundle.
+const ReportsDialog = lazy(() => import('./components/ReportsDialog').then((m) => ({ default: m.ReportsDialog })));
+const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })));
+const BilliardsDialog = lazy(() => import('./components/BilliardsDialog').then((m) => ({ default: m.BilliardsDialog })));
 import { QuestionsDialog } from './components/QuestionsDialog';
 import { ManagerDialog } from './components/ManagerDialog';
 import { SidePanel } from './components/SidePanel';
@@ -137,7 +138,9 @@ export function App() {
     setDesk(null);
   };
   const [selection, setSelection] = useState<Selection>(NONE);
-  const [camera, setCamera] = useState<CameraState>({ zoom: 1, following: null });
+  /** Who the camera follows. Only this part of the camera lives here: zoom ticks must not re-render App. */
+  const [following, setFollowing] = useState<string | null>(null);
+  const onCamera = useCallback((c: CameraState) => setFollowing(c.following), []);
   const api = useRef<OfficeApi | null>(null);
   /** Worker you're talking to (prompt dialog open). */
   const [talkTo, setTalkTo] = useState<string | null>(null);
@@ -151,6 +154,24 @@ export function App() {
   }, []);
   const selectRoom = useCallback((roomId: RoomId | null) => setSelection({ ...NONE, roomId }), []);
   const clear = useCallback(() => setSelection(NONE), []);
+  // stable side-panel callbacks (SidePanel is memoised, so new closures every render would defeat it)
+  const panelSelectPerson = useCallback(
+    (id: string, focus: boolean) => {
+      selectPerson(id);
+      api.current?.poke(id);
+      if (focus) api.current?.focusWorker(id);
+    },
+    [selectPerson],
+  );
+  const panelSelectRoom = useCallback(
+    (id: RoomId | null, focus: boolean) => {
+      selectRoom(id);
+      if (id && focus) api.current?.focusRoom(id);
+    },
+    [selectRoom],
+  );
+  const panelFollow = useCallback((id: string | null) => api.current?.follow(id), []);
+  const panelZoomTo = useCallback((id: string) => api.current?.focusWorker(id), []);
 
   const onPick = useCallback(
     (p: Pick) => {
@@ -257,7 +278,7 @@ export function App() {
           selection={selection}
           onPick={onPick}
           apiRef={api}
-          onCamera={setCamera}
+          onCamera={onCamera}
           workerName={(id) => names.get(id)}
           nicknames={nicknames}
           unreadReports={unreadReports}
@@ -289,8 +310,10 @@ export function App() {
             setBilliards(true);
           }}
         />
-        {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
-        {billiards && <BilliardsDialog onClose={() => setBilliards(false)} />}
+        <Suspense fallback={null}>
+          {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+          {billiards && <BilliardsDialog onClose={() => setBilliards(false)} />}
+        </Suspense>
         {desk && !launching && !answering && !readingReports && (
           <ManagerDialog
             managerName={nicknames['npc:boss'] ?? 'The Manager'}
@@ -325,17 +348,19 @@ export function App() {
           />
         )}
         {readingReports && !launching && !answering && (
-          <ReportsDialog
-            managerName={nicknames['npc:boss'] ?? 'The Manager'}
-            reports={reports}
-            sessions={sessions}
-            nicknames={nicknames}
-            onLaunch={() => {
-              setReadingReports(false);
-              setLaunching(true);
-            }}
-            onClose={() => setReadingReports(false)}
-          />
+          <Suspense fallback={null}>
+            <ReportsDialog
+              managerName={nicknames['npc:boss'] ?? 'The Manager'}
+              reports={reports}
+              sessions={sessions}
+              nicknames={nicknames}
+              onLaunch={() => {
+                setReadingReports(false);
+                setLaunching(true);
+              }}
+              onClose={() => setReadingReports(false)}
+            />
+          </Suspense>
         )}
         {launching && <LaunchDialog managerName={nicknames['npc:boss'] ?? 'The Manager'} onClose={() => setLaunching(false)} />}
         {talkTo && (
@@ -356,19 +381,12 @@ export function App() {
           sessions={sessions}
           log={log}
           selection={selection}
-          following={camera.following}
-          onSelectPerson={(id, focus) => {
-            selectPerson(id);
-            api.current?.poke(id);
-            if (focus) api.current?.focusWorker(id);
-          }}
-          onSelectRoom={(id, focus) => {
-            selectRoom(id);
-            if (id && focus) api.current?.focusRoom(id);
-          }}
+          following={following}
+          onSelectPerson={panelSelectPerson}
+          onSelectRoom={panelSelectRoom}
           onClear={clear}
-          onFollow={(id) => api.current?.follow(id)}
-          onZoomTo={(id) => api.current?.focusWorker(id)}
+          onFollow={panelFollow}
+          onZoomTo={panelZoomTo}
           nicknames={nicknames}
           onRename={rename}
         />

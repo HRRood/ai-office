@@ -10,7 +10,7 @@
 // (blinking bulbs, glows, the pulsing star) are drawn live on top.
 import { hash, type OfficeMap, type Tile } from './map';
 import { WALL_IN, WALL_RISE } from './tiles';
-import { poly, shade, softShadow, type Pt } from './lowpoly';
+import { ART_RES, poly, shade, softShadow, type Pt } from './lowpoly';
 import { CAM_YAW, Mesh, isoOf, project, SKEW, type V3 } from './mesh';
 import { CHAR_SCALE, SPRITE_HEAD, SPRITE_UNITS } from './sprites';
 
@@ -206,13 +206,13 @@ export class HolidayDecor {
   /** How many walkable tiles can be reached from the entrance if `blocked` tiles are off limits. */
   private reachable(blocked: Set<string>): number {
     const { map } = this;
-    const walk = (x: number, y: number) => '.DE'.includes(map.at(x, y)) && !blocked.has(`${x},${y}`);
+    const walk = (x: number, y: number) => '.DEU'.includes(map.at(x, y)) && !blocked.has(`${x},${y}`);
     const seen = new Set<string>([`${map.entrance[0]},${map.entrance[1]}`]);
     const queue: Tile[] = [map.entrance];
     while (queue.length) {
       const [x, y] = queue.pop()!;
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const [nx, ny] = [x + dx, y + dy];
+      const link = map.linkAt(x, y); // turbolifts lead to other decks
+      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1], ...(link ? [link] : [])]) {
         const k = `${nx},${ny}`;
         if (!seen.has(k) && walk(nx, ny)) {
           seen.add(k);
@@ -297,29 +297,34 @@ interface Baked<T> {
   c: HTMLCanvasElement;
   x0: number;
   y0: number;
+  /** device px per art unit it was baked at (DECOR_RES) */
+  qs: number;
   data: T;
 }
 
+/**
+ * Every piece is baked ONCE, at a fixed resolution, and scaled when drawn, like the rest of the ship's
+ * baked art. (Baking per zoom level made each zoom step, and so every deck change, which sweeps the
+ * zoom through several steps, rebuild every decoration in a burst of long frames.) DECOR_RES is twice
+ * the ship's ART_RES, so pieces stay crisp further in; at the default zoom they're drawn smaller.
+ */
+const DECOR_RES = 8;
 const bakes = new Map<string, Baked<unknown>>();
-let bakeScale = 0;
 
-/** Paint `paint` (art units, origin = the piece's art origin) once per zoom level into a cached canvas. */
-function bake<T>(key: string, s: number, box: Box, paint: (ctx: Ctx) => T): Baked<T> {
-  if (s !== bakeScale) {
-    bakes.clear();
-    bakeScale = s;
-  }
+/** Paint `paint` (art units, origin = the piece's art origin) once into a cached canvas. */
+function bake<T>(key: string, _s: number, box: Box, paint: (ctx: Ctx) => T): Baked<T> {
+  const qs = DECOR_RES;
   let b = bakes.get(key) as Baked<T> | undefined;
   if (!b) {
     if (bakes.size > 1500) bakes.clear(); // a map has a few hundred pieces; this only guards runaway growth
     const [x0, y0, w, h] = box;
     const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.ceil(w * s));
-    c.height = Math.max(1, Math.ceil(h * s));
+    c.width = Math.max(1, Math.ceil(w * qs));
+    c.height = Math.max(1, Math.ceil(h * qs));
     const g = c.getContext('2d')!;
-    g.scale(s, s);
+    g.scale(qs, qs);
     g.translate(-x0, -y0);
-    b = { c, x0, y0, data: paint(g) };
+    b = { c, x0, y0, qs, data: paint(g) };
     bakes.set(key, b);
   }
   return b;
@@ -327,7 +332,8 @@ function bake<T>(key: string, s: number, box: Box, paint: (ctx: Ctx) => T): Bake
 
 /** Draw a bake whose art origin sits at device point (ox, oy). */
 function stamp(v: DecorView, b: Baked<unknown>, ox: number, oy: number) {
-  v.ctx.drawImage(b.c, ox + b.x0 * v.s, oy + b.y0 * v.s);
+  const k = v.s / b.qs; // scale the bake to the current zoom
+  v.ctx.drawImage(b.c, ox + b.x0 * v.s, oy + b.y0 * v.s, b.c.width * k, b.c.height * k);
 }
 
 /** Draw in art units with the origin at screen point (ox, oy). */
@@ -684,14 +690,15 @@ export function santaHat(ctx: CanvasRenderingContext2D, x: number, y: number, si
   // the hat was modelled for a bigger head than the 3D figures have: shrink it to fit the scaled head
   const k = CHAR_SCALE * 0.7;
   const u = (size / SPRITE_UNITS) * k; // device px per hat unit
-  const key = `${Math.round(size * 2)}:${flip ? 1 : 0}`;
+  // baked once per side at a fixed, generous resolution and scaled (per-size bakes rebuilt on every zoom)
+  const key = flip ? 'L' : 'R';
   let c = hats.get(key);
   const [bx, by, bw, bh] = HAT_BOX;
   if (!c) {
-    if (hats.size > 48) hats.clear();
+    const bu = 2 * ART_RES * k; // the hat at twice the sprites' own resolution
     c = document.createElement('canvas');
-    c.width = Math.max(1, Math.ceil(bw * u));
-    c.height = Math.max(1, Math.ceil(bh * u));
+    c.width = Math.max(1, Math.ceil(bw * bu));
+    c.height = Math.max(1, Math.ceil(bh * bu));
     const g = c.getContext('2d')!;
     g.scale(c.width / bw, c.height / bh);
     g.translate(-bx, -by);

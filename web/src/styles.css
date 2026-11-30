@@ -384,6 +384,37 @@ dd {
 .zoom-controls button:focus-visible {
   outline: 2px solid var(--accent);
 }
+.deck-switch {
+  /* top left: the bottom has the key hint and the zoom controls, the top centre the follow chip */
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  display: flex;
+  gap: 4px;
+  background: rgba(20, 26, 51, 0.88);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 4px;
+  backdrop-filter: blur(4px);
+}
+.deck-switch button {
+  all: unset;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.deck-switch button.on {
+  background: var(--panel-2);
+  color: var(--accent);
+}
+.deck-switch button:hover {
+  color: var(--text);
+}
+.deck-switch button:focus-visible {
+  outline: 2px solid var(--accent);
+}
 .zoom-level {
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--muted);

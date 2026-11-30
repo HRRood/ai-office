@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { displayName, shorten } from '../../../shared/names';
 import { ROOM_IDS, ROOM_LABELS, roomPurpose, type RoomId } from '../../../shared/rooms.config';
 import type { LogEntry, SessionState, WorkerStatus } from '../../../shared/types';
@@ -16,6 +16,11 @@ function useNow(ms = 1000) {
     return () => clearInterval(id);
   }, [ms]);
   return now;
+}
+
+/** "12s ago", ticking on its own: only this text re-renders every second, not the whole panel. */
+function Ago({ ts }: { ts: number }) {
+  return <>{ago(ts, useNow())}</>;
 }
 
 function ago(ts: number, now: number) {
@@ -69,11 +74,11 @@ interface Props {
   onRename: (workerId: string, name: string) => void;
 }
 
-export function SidePanel(props: Props) {
+/** Memoised: it only re-renders when its props change (App keeps its callbacks stable). */
+export const SidePanel = memo(function SidePanel(props: Props) {
   const { sessions, log, selection, onSelectPerson, onSelectRoom } = props;
-  const now = useNow();
   const { nicknames } = props;
-  const all = people(sessions, nicknames);
+  const all = useMemo(() => people(sessions, nicknames), [sessions, nicknames]);
   const sessionName = (s: SessionState) => shorten(nicknames[s.id] ?? displayName(s), 28);
   const byId = new Map(sessions.map((s) => [s.id, s]));
   const waiting = all.filter((p) => p.status === 'waiting');
@@ -112,8 +117,8 @@ export function SidePanel(props: Props) {
         </div>
       </section>
 
-      {selection.roomId && <RoomCard {...props} roomId={selection.roomId} all={all} now={now} />}
-      {person && <PersonCard {...props} person={person} now={now} />}
+      {selection.roomId && <RoomCard {...props} roomId={selection.roomId} all={all} />}
+      {person && <PersonCard {...props} person={person} />}
       {selection.workerId?.startsWith('npc:') && NPC_INFO[selection.workerId] && (
         <NpcCard {...props} id={selection.workerId} />
       )}
@@ -157,7 +162,7 @@ export function SidePanel(props: Props) {
       </section>
     </aside>
   );
-}
+});
 
 function PeopleList({ list, showRoom, onPick }: { list: Person[]; showRoom?: boolean; onPick: (id: string) => void }) {
   return (
@@ -191,7 +196,7 @@ function PeopleList({ list, showRoom, onPick }: { list: Person[]; showRoom?: boo
   );
 }
 
-function RoomCard({ roomId, all, log, now, onSelectPerson, onClear }: Props & { roomId: RoomId; all: Person[]; now: number }) {
+function RoomCard({ roomId, all, log, onSelectPerson, onClear }: Props & { roomId: RoomId; all: Person[] }) {
   const here = all.filter((p) => p.room === roomId);
   const recent = log.filter((e) => e.room === roomId).slice(0, 8);
   return (
@@ -212,7 +217,9 @@ function RoomCard({ roomId, all, log, now, onSelectPerson, onClear }: Props & { 
         {recent.length === 0 && <li className="empty">Nothing yet</li>}
         {recent.map((e) => (
           <li key={e.id}>
-            <span className="time">{ago(e.ts, now)}</span> <b>{e.agentType ?? e.project}</b> {e.action}
+            <span className="time">
+              <Ago ts={e.ts} />
+            </span> <b>{e.agentType ?? e.project}</b> {e.action}
           </li>
         ))}
       </ul>
@@ -223,7 +230,6 @@ function RoomCard({ roomId, all, log, now, onSelectPerson, onClear }: Props & { 
 function PersonCard({
   person: p,
   log,
-  now,
   following,
   onSelectPerson,
   onSelectRoom,
@@ -232,7 +238,7 @@ function PersonCard({
   onZoomTo,
   nicknames,
   onRename,
-}: Props & { person: Person; now: number }) {
+}: Props & { person: Person }) {
   const s = p.session;
   const isFollowing = following === p.workerId;
   // What this person did: helpers see their own lines, the main worker sees everything in the session.
@@ -294,7 +300,9 @@ function PersonCard({
         <dt>On shift</dt>
         <dd>since {clock(p.startedAt)}</dd>
         <dt>Last seen</dt>
-        <dd>{ago(p.lastSeen, now)}</dd>
+        <dd>
+          <Ago ts={p.lastSeen} />
+        </dd>
       </dl>
 
       {!p.isSub && s.subagents.length > 0 && (

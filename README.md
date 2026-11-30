@@ -417,6 +417,29 @@ Switch between layouts with **Layout** in the header; the choice is remembered p
 your own, create another map file in the same format and register it in `LAYOUTS` in
 `web/src/engine/map.ts`.
 
+The Star Destroyer has two decks. The **Command Deck** is the bridge, where the Manager always sits;
+the airlock opens into the **Hangar Bay** on the Main Deck, which has a turbolift up to the bridge.
+Everyone rides the lift: new sessions on their way to the Manager, the guard on his rounds, and you
+(walk onto the glowing pad).
+
+The ship is one 3D model. The **Full ship** outside view (where it starts, also ⤢) shows every deck in
+place: the bridge stands on its tower above the stern. Inside, you see one deck: the **Main Deck /
+Command Deck** buttons (top left), **R / PageUp** and **F / PageDown**, following someone, or clicking
+a room take you there; zooming never changes the deck. Changing decks plays a short lift sequence: the
+camera dollies out and back in, the deck you leave drops away (the Main Deck sinks, the bridge flies
+up), the one you go to swoops into place while a holographic scan line builds it up row by row, and
+light streaks rush past. The camera rides the lift with whoever it follows.
+
+Decks in a map file: the decks sit side by side in the one `tiles` grid, each a range of columns, and
+turbolift tiles `U` (add `U` to `walkable`) are linked in pairs:
+
+```jsonc
+// stack [dx, dy, z]: the deck's place in the 3D model, shifted dx, dy tiles and raised z art units (16 = a tile)
+"decks": [{ "id": "main", "label": "Main Deck", "x0": 0, "x1": 53 }, { "id": "command", "label": "Command Deck", "x0": 55, "x1": 72, "stack": [-49, 0, 40] }],
+"lifts": [[10, 18, 58, 16]],                                 // [ax, ay, bx, by]: two U tiles on different decks
+"areas": [{ "label": "Hangar Bay", "rect": [1, 10, 12, 20] }] // labelled floor that isn't a room
+```
+
 Rules:
 
 - All rows must be the same length.

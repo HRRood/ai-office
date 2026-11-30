@@ -8,6 +8,30 @@ interface RawMap {
   entrance: number[];
   rooms: Record<string, RoomDef>;
   tiles: string[];
+  /** Several decks side by side in the one grid, each a range of columns. Omitted: one deck. */
+  decks?: Deck[];
+  /** Turbolift pairs [ax, ay, bx, by]: stepping onto one `U` tile takes you to the other. */
+  lifts?: number[][];
+  /** Labelled floor that belongs to no room (e.g. a hangar): painted on the floor like a room name. */
+  areas?: AreaDef[];
+}
+
+/** One deck of a ship: the tile columns x0..x1 (inclusive) of the grid. */
+export interface Deck {
+  id: string;
+  label: string;
+  x0: number;
+  x1: number;
+  /**
+   * Where the deck sits in the 3D model of the ship: shifted by [dx, dy] tiles and raised z art units
+   * (16 = one tile) above the first deck. Omitted: [0, 0, 0].
+   */
+  stack?: [number, number, number];
+}
+
+export interface AreaDef {
+  label: string;
+  rect: [number, number, number, number];
 }
 
 /** The office layouts you can pick from (Layout in the header). The first one is the default. */
@@ -66,9 +90,20 @@ export interface OfficeMap {
   /** Temporarily block floor tiles (holiday decorations), replacing any earlier set. */
   setBlocked(tiles: Tile[]): void;
   roomAt(x: number, y: number): RoomId | undefined;
+  /** The decks, left to right (always at least one). */
+  decks: Deck[];
+  /** Index into `decks` of the deck column x is on. */
+  deckAt(x: number): number;
+  /** Index into `decks` of the deck a room is on. */
+  deckOfRoom(id: RoomId): number;
+  /** The turbolift tile linked to (x, y), if (x, y) is a lift. */
+  linkAt(x: number, y: number): Tile | undefined;
+  /** Every lift link, both ways, keyed by `y * w + x`. */
+  links: Map<number, Tile>;
+  areas: AreaDef[];
 }
 
-const FURNITURE_FREE = new Set(['.', 'D', 'E', 'X', '#', 'V', ' ']);
+const FURNITURE_FREE = new Set(['.', 'D', 'E', 'X', 'U', '#', 'V', ' ']);
 /** Furniture tall enough to hide someone standing just north of it. */
 const TALL = new Set(['B', 'S', 'M', 'K', 'F', 'J', 'W', 'A', 'R', 'Z', '#', 'V']); // walls rise too
 
@@ -110,7 +145,7 @@ export function loadMap(layout: LayoutId = DEFAULT_LAYOUT): OfficeMap {
     for (let dy = -1; dy <= 1; dy++)
       for (let dx = -1; dx <= 1; dx++) {
         const c = at(x + dx, y + dy);
-        if (c === 'D' || c === 'E' || c === 'X') return true;
+        if (c === 'D' || c === 'E' || c === 'X' || c === 'U') return true;
       }
     return false;
   };
@@ -136,7 +171,29 @@ export function loadMap(layout: LayoutId = DEFAULT_LAYOUT): OfficeMap {
     overflow[id] = good.length ? other : [];
   }
 
-  return { w, h, tileSize: raw.tileSize, tiles, rooms, entrance: [raw.entrance[0], raw.entrance[1]], spots, seats, overflow, at, isWalkable, setBlocked, roomAt };
+  const decks: Deck[] = raw.decks?.length ? raw.decks : [{ id: 'main', label: 'Main Deck', x0: 0, x1: w - 1 }];
+  const deckAt = (x: number) => {
+    const i = decks.findIndex((d) => x >= d.x0 && x <= d.x1);
+    return i < 0 ? 0 : i;
+  };
+  const deckOfRoom = (id: RoomId) => deckAt(rooms[id].rect[0] + 1);
+
+  const links = new Map<number, Tile>();
+  for (const l of raw.lifts ?? []) {
+    const [ax, ay, bx, by] = l;
+    if (at(ax, ay) !== 'U' || at(bx, by) !== 'U') {
+      console.warn(`${layout} map: lift ${l.join(',')} must link two U tiles`);
+      continue;
+    }
+    links.set(ay * w + ax, [bx, by]);
+    links.set(by * w + bx, [ax, ay]);
+  }
+  const linkAt = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? links.get(y * w + x) : undefined);
+
+  return {
+    w, h, tileSize: raw.tileSize, tiles, rooms, entrance: [raw.entrance[0], raw.entrance[1]], spots, seats, overflow,
+    at, isWalkable, setBlocked, roomAt, decks, deckAt, deckOfRoom, linkAt, links, areas: raw.areas ?? [],
+  };
 }
 
 /** Small deterministic hash, used for stable per-tile / per-worker variation. */

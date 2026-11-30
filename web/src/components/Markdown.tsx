@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 
 // A small Markdown renderer for the reports workers hand in. It builds React elements directly
 // (never raw HTML), so a report can't inject markup. Covers what Claude's final messages use:
@@ -214,9 +214,10 @@ function blocks(src: string[], key: string): ReactNode[] {
   return out;
 }
 
-export function Markdown({ text, className }: { text: string; className?: string }) {
+/** Memoised: a report is only parsed again when its text changes, not on every update around it. */
+export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   return <div className={className ? `md ${className}` : 'md'}>{blocks(text.replace(/\r\n?/g, '\n').split('\n'), 'md')}</div>;
-}
+});
 
 /** Plain-text preview of a Markdown string, for one-line snippets. */
 export function stripMarkdown(text: string): string {

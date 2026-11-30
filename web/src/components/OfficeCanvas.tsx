@@ -48,7 +48,7 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<OfficeRenderer | null>(null);
-  const [camera, setCamera] = useState<CameraState>({ zoom: 1, following: null });
+  const [camera, setCamera] = useState<CameraState>({ zoom: 1, following: null, deck: 0, full: false });
   const [away, setAway] = useState(false);
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
@@ -68,6 +68,18 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
     const renderer = new OfficeRenderer(canvas, layout);
     rendererRef.current = renderer;
     if (import.meta.env.DEV) (window as unknown as { __office: OfficeRenderer }).__office = renderer; // debugging aid
+    // Dev only: report stutters (frames over 50 ms) in the console, with what the main thread spent them on.
+    // Long Animation Frames: Chrome 123+; elsewhere this just does nothing.
+    let loaf: PerformanceObserver | null = null;
+    if (import.meta.env.DEV && PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+      loaf = new PerformanceObserver((list) => {
+        for (const e of list.getEntries() as Array<PerformanceEntry & { blockingDuration?: number; scripts?: Array<{ invoker?: string; duration: number }> }>) {
+          const scripts = (e.scripts ?? []).map((s) => `${s.invoker ?? '?'} ${Math.round(s.duration)}ms`).join(', ');
+          console.warn(`[office] long frame ${Math.round(e.duration)}ms${scripts ? ` (${scripts})` : ''}`);
+        }
+      });
+      loaf.observe({ type: 'long-animation-frame', buffered: false });
+    }
     renderer.onTalk = (id) => onTalkRef.current(id);
     renderer.onManager = () => onManagerRef.current();
     renderer.onArchive = () => onArchiveRef.current();
@@ -183,6 +195,17 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
         case '0':
           renderer.resetView();
           break;
+        // decks: up and down through the ship (up past the top deck: the outside view)
+        case 'PageUp':
+        case 'r':
+        case 'R':
+          renderer.stepDeck(1);
+          break;
+        case 'PageDown':
+        case 'f':
+        case 'F':
+          renderer.stepDeck(-1);
+          break;
         default:
           return;
       }
@@ -203,6 +226,7 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
     window.addEventListener('blur', blur);
     return () => {
       ro.disconnect();
+      loaf?.disconnect();
       renderer.stop();
       canvas.removeEventListener('pointerdown', down);
       canvas.removeEventListener('pointermove', move);
@@ -257,6 +281,29 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
         </button>
         <span className="zoom-level">{Math.round(camera.zoom * 100)}%</span>
       </div>
+      {r && r.decks.length > 1 && (
+        <div className="deck-switch" role="toolbar" aria-label="Decks" title="R / PageUp: deck up · F / PageDown: deck down">
+          <button
+            className={camera.full ? 'on' : ''}
+            aria-pressed={camera.full}
+            onClick={() => r.setFullView()}
+            title="Outside view: the whole ship, every deck in place (also ⤢, or R / PageUp from the top deck)"
+          >
+            Full ship
+          </button>
+          {r.decks.map((d, i) => (
+            <button
+              key={d.id}
+              className={!camera.full && camera.deck === i ? 'on' : ''}
+              aria-pressed={!camera.full && camera.deck === i}
+              onClick={() => r.setDeck(i)}
+              title={`Look at the ${d.label} (R / F: deck up / down; walk onto a turbolift pad to go there yourself)`}
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
+      )}
       {away && (
         <button className="enter-office" onClick={() => rendererRef.current?.enterOffice()}>
           🚪 Enter the office
@@ -271,7 +318,8 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
         </div>
       )}
       <div className="canvas-hint">
-        Arrow keys / WASD: walk · E: talk · scroll: zoom · drag: pan · click a room or person
+        Arrow keys / WASD: walk · E: talk{r && r.decks.length > 1 ? ' · R / F: deck up / down' : ''} · scroll: zoom · drag: pan ·
+        click a room or person
       </div>
     </div>
   );

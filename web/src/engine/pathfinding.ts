@@ -2,6 +2,9 @@
 // or [] if unreachable.
 import type { OfficeMap, Tile } from './map';
 
+/** Path cost of a turbolift ride, in tiles walked. */
+const LIFT_COST = 3;
+
 export function findPath(map: OfficeMap, start: Tile, goal: Tile): Tile[] {
   const { w, h } = map;
   const idx = (x: number, y: number) => y * w + x;
@@ -16,7 +19,11 @@ export function findPath(map: OfficeMap, start: Tile, goal: Tile): Tile[] {
   const dirIn = new Int8Array(w * h).fill(-1);
   const closed = new Uint8Array(w * h);
   const heap = new MinHeap();
-  const hScore = (i: number) => Math.abs((i % w) - goal[0]) + Math.abs(Math.floor(i / w) - goal[1]);
+  // Turbolifts jump across the grid, so the straight-line distance overestimates: plain Dijkstra then
+  // (a few thousand tiles, still instant).
+  const hScore = map.links.size
+    ? () => 0
+    : (i: number) => Math.abs((i % w) - goal[0]) + Math.abs(Math.floor(i / w) - goal[1]);
 
   gScore[s] = 0;
   heap.push(s, hScore(s));
@@ -47,6 +54,18 @@ export function findPath(map: OfficeMap, start: Tile, goal: Tile): Tile[] {
         gScore[n] = tentative;
         came[n] = cur;
         dirIn[n] = d;
+        heap.push(n, tentative + hScore(n));
+      }
+    }
+    // a turbolift: ride to the linked tile on the other deck (about as long as a few steps)
+    const link = map.links.get(cur);
+    if (link && map.isWalkable(link[0], link[1])) {
+      const n = idx(link[0], link[1]);
+      const tentative = gScore[cur] + LIFT_COST;
+      if (!closed[n] && tentative < gScore[n]) {
+        gScore[n] = tentative;
+        came[n] = cur;
+        dirIn[n] = -1;
         heap.push(n, tentative + hScore(n));
       }
     }

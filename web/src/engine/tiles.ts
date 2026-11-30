@@ -60,14 +60,29 @@ const H = WALL_RISE;
 export const STRIP_PAD = MAX_RISE;
 
 /**
- * Both layers are in PLAN space (mesh.ts): draw them through the isometric transform (ISO_MATRIX).
- *   floor      covers plan (0, 0) .. (w*T, h*T); draw it at plan (0, 0).
- *   strips[y]  covers plan (-STRIP_PAD, y*T - MAX_RISE) .. (w*T, (y+1)*T); draw it at that top-left.
+ * The baked art of one region of the map (a deck's box of tiles x0..x1, y0..y1 inclusive). Both layers
+ * are in PLAN space (mesh.ts): draw them through the isometric transform (ISO_MATRIX).
+ *   floor              covers plan (x0*T, y0*T) .. ((x1+1)*T, (y1+1)*T).
+ *   strips[y - y0]     covers plan (x0*T - STRIP_PAD, y*T - MAX_RISE) .. ((x1+1)*T, (y+1)*T).
  * Draw the strips in row order, each row's characters right after it, for correct occlusion.
+ *
+ * One region per deck, trimmed to its hull: the decks sit side by side in the grid with open space
+ * around and between them, and baking the whole grid wasted a lot of canvas memory (GPU textures) on it.
  */
 export interface MapLayers {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
   floor: HTMLCanvasElement;
   strips: HTMLCanvasElement[];
+}
+
+export interface Region {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
 }
 
 /** Tiles that are built as wall solids. The secret door is a wall panel people walk through. */
@@ -75,22 +90,25 @@ const isSolid = (c: string) => c === '#' || c === 'V' || c === 'X';
 const isDoor = (c: string) => c === 'D' || c === 'E';
 /** Outside the hull: open space, nothing is drawn there. */
 const isVoid = (c: string) => c === ' ';
-const isObject = (c: string) => !'.DE '.includes(c);
+const isObject = (c: string) => !'.DEU '.includes(c);
 
-export function renderLayers(map: OfficeMap): MapLayers {
+export function renderLayers(map: OfficeMap, region: Region = { x0: 0, y0: 0, x1: map.w - 1, y1: map.h - 1 }): MapLayers {
   const T = map.tileSize;
+  const { x0, y0, x1, y1 } = region;
+  const cols = x1 - x0 + 1;
   // Baked at ART_RES device px per art unit; all drawing code below works in art units.
   const floor = document.createElement('canvas');
-  floor.width = map.w * T * ART_RES;
-  floor.height = map.h * T * ART_RES;
+  floor.width = cols * T * ART_RES;
+  floor.height = (y1 - y0 + 1) * T * ART_RES;
   const fctx = floor.getContext('2d')!;
   fctx.scale(ART_RES, ART_RES);
+  fctx.translate(-x0 * T, -y0 * T); // map plan coordinates, cropped to the region
 
-  // 1) floors: room by room, as continuous low-relief geometry
+  // 1) floors: room by room, as continuous low-relief geometry (anything outside the region is cut off)
   drawFloors(fctx, map);
   // 2) shadows / ambient occlusion on top of the floor
-  for (let y = 0; y < map.h; y++)
-    for (let x = 0; x < map.w; x++) {
+  for (let y = y0; y <= y1; y++)
+    for (let x = x0; x <= x1; x++) {
       fctx.save();
       fctx.translate(x * T, y * T);
       drawFloorShading(fctx, map, x, y);
@@ -99,25 +117,25 @@ export function renderLayers(map: OfficeMap): MapLayers {
 
   // 3) standing objects, one strip per row
   const strips: HTMLCanvasElement[] = [];
-  for (let y = 0; y < map.h; y++) {
+  for (let y = y0; y <= y1; y++) {
     const strip = document.createElement('canvas');
-    strip.width = (STRIP_PAD + map.w * T) * ART_RES;
+    strip.width = (STRIP_PAD + cols * T) * ART_RES;
     strip.height = (T + MAX_RISE) * ART_RES;
     const sctx = strip.getContext('2d')!;
     sctx.scale(ART_RES, ART_RES);
-    for (let x = 0; x < map.w; x++) {
+    for (let x = x0; x <= x1; x++) {
       const c = map.at(x, y);
       if (!isObject(c)) continue;
       sctx.save();
       // (0,0) = tile top-left in plan space; tall things lean up and to the left (by z) in plan space
-      sctx.translate(STRIP_PAD + x * T, MAX_RISE);
+      sctx.translate(STRIP_PAD + (x - x0) * T, MAX_RISE);
       if (isSolid(c)) drawWall(sctx, map, x, y);
       else drawFurniture(sctx, c, x, y, map);
       sctx.restore();
     }
     strips.push(strip);
   }
-  return { floor, strips };
+  return { x0, y0, x1, y1, floor, strips };
 }
 
 /**
@@ -461,6 +479,16 @@ function drawFloors(ctx: Ctx, map: OfficeMap) {
       ctx.restore();
     }
 
+  // turbolift pads
+  for (let y = 0; y < map.h; y++)
+    for (let x = 0; x < map.w; x++) {
+      if (map.at(x, y) !== 'U') continue;
+      ctx.save();
+      ctx.translate(x * T, y * T);
+      drawLiftPad(ctx);
+      ctx.restore();
+    }
+
   // grime, scuffs and the odd oil stain: this station has seen some use
   for (let y = 0; y < map.h; y++)
     for (let x = 0; x < map.w; x++) {
@@ -695,6 +723,43 @@ function roomFloor(ctx: Ctx, id: RoomId, b: Box) {
   }
   m.draw(ctx);
   for (const f of after) f();
+}
+
+/** A turbolift pad: a round steel plate with glowing rings, flush with the floor. */
+function drawLiftPad(ctx: Ctx) {
+  const c = 8;
+  ctx.fillStyle = '#2b2f38';
+  ctx.beginPath();
+  ctx.arc(c, c, 7.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#3c4250';
+  ctx.beginPath();
+  ctx.arc(c, c, 6.4, 0, Math.PI * 2);
+  ctx.fill();
+  const glow = ctx.createRadialGradient(c, c, 0, c, c, 6.4);
+  glow.addColorStop(0, 'rgba(79,240,255,0.55)');
+  glow.addColorStop(1, 'rgba(79,240,255,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(c, c, 6.4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(120,245,255,0.9)';
+  ctx.lineWidth = 0.6;
+  for (const r of [6.4, 4.2, 2]) {
+    ctx.beginPath();
+    ctx.arc(c, c, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // hazard ticks around the rim
+  ctx.strokeStyle = HAZARD;
+  ctx.lineWidth = 0.9;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    ctx.beginPath();
+    ctx.moveTo(c + Math.cos(a) * 6.9, c + Math.sin(a) * 6.9);
+    ctx.lineTo(c + Math.cos(a) * 7.5, c + Math.sin(a) * 7.5);
+    ctx.stroke();
+  }
 }
 
 function drawDoorFloor(ctx: Ctx, map: OfficeMap, x: number, y: number, entrance: boolean) {
