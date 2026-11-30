@@ -39,6 +39,7 @@ const FLOORS: Record<RoomId | 'hall', string> = {
   meeting: '#2e3440',
   lounge: '#55372f',
   dorm: '#2e3447',
+  archive: '#3a3348',
   hall: '#4a4843',
 };
 
@@ -72,7 +73,9 @@ export interface MapLayers {
 /** Tiles that are built as wall solids. The secret door is a wall panel people walk through. */
 const isSolid = (c: string) => c === '#' || c === 'V' || c === 'X';
 const isDoor = (c: string) => c === 'D' || c === 'E';
-const isObject = (c: string) => !'.DE'.includes(c);
+/** Outside the hull: open space, nothing is drawn there. */
+const isVoid = (c: string) => c === ' ';
+const isObject = (c: string) => !'.DE '.includes(c);
 
 export function renderLayers(map: OfficeMap): MapLayers {
   const T = map.tileSize;
@@ -409,7 +412,9 @@ interface Box {
 
 function drawFloors(ctx: Ctx, map: OfficeMap) {
   const T = map.tileSize;
-  r(ctx, 0, 0, map.w * T, map.h * T, '#1a1b20');
+  // the dark base under everything on board; outside the hull stays transparent (space shows through)
+  for (let y = 0; y < map.h; y++)
+    for (let x = 0; x < map.w; x++) if (!isVoid(map.at(x, y))) r(ctx, x * T, y * T, T, T, '#1a1b20');
 
   const seen = new Set<string>();
   for (const id of Object.keys(map.rooms) as RoomId[]) {
@@ -429,7 +434,7 @@ function drawFloors(ctx: Ctx, map: OfficeMap) {
   for (let y = 0; y < map.h; y++)
     for (let x = 0; x < map.w; x++) {
       const c = map.at(x, y);
-      if (isSolid(c) || isDoor(c) || map.roomAt(x, y)) continue;
+      if (isSolid(c) || isDoor(c) || isVoid(c) || map.roomAt(x, y)) continue;
       ctx.save();
       ctx.translate(x * T, y * T);
       // reach under the gap beside neighbouring slim walls
@@ -824,7 +829,7 @@ export function doorImage(map: OfficeMap, x: number, y: number, step: number): H
 /** Light comes from the top-left: shadows fall down and to the right. */
 function drawFloorShading(ctx: Ctx, map: OfficeMap, x: number, y: number) {
   const c = map.at(x, y);
-  if (isSolid(c)) return;
+  if (isSolid(c) || isVoid(c)) return;
   if (isObject(c)) {
     // soft contact shadow of furniture, falling a little to the lower right (no hard-edged boxes)
     softShadow(ctx, 9.5, 14, 10, 4.5, 0.32);

@@ -1,7 +1,8 @@
 {
-  "$comment": "Edit `tiles` to change the layout (one char per tile, all rows equal length). Room ids must match shared/rooms.config.ts. Legend lists every char; walkable chars can be walked on.",
+  "$comment": "Edit `tiles` to change the layout (one char per tile, all rows equal length). Room ids must match shared/rooms.config.ts. Legend lists every char; walkable chars can be walked on. The layout is the Millennium Falcon seen from above, nose to the right: the saucer of rooms, the two mandibles (Sleeping Quarters and Meeting Room) and the cockpit pod on the starboard side, reached through a tube from the cargo hold.",
   "tileSize": 16,
   "legend": {
+    " ": "space (outside the hull)",
     ".": "floor",
     "#": "wall",
     "D": "door",
@@ -22,146 +23,60 @@
     "F": "fridge",
     "Q": "beer taps",
     "J": "jukebox",
+    "L": "carom billiards table (press E: play)",
     "X": "secret door",
-    "b": "bunk bed"
+    "b": "bunk bed",
+    "C": "holo-chess table",
+    "Z": "arcade cabinet",
+    "G": "archive terminal (press E: Claude settings)"
   },
-  "walkable": [
-    ".",
-    "D",
-    "E",
-    "X"
-  ],
-  "entrance": [
-    0,
-    12
-  ],
+  "walkable": [".", "D", "E", "X", "P"],
+  "entrance": [1, 13],
   "rooms": {
-    "library": {
-      "label": "Library",
-      "rect": [
-        0,
-        0,
-        11,
-        8
-      ]
-    },
-    "workshop": {
-      "label": "Dev Room",
-      "rect": [
-        11,
-        0,
-        21,
-        8
-      ]
-    },
-    "serverRoom": {
-      "label": "Server Room",
-      "rect": [
-        21,
-        0,
-        32,
-        8
-      ]
-    },
-    "mailroom": {
-      "label": "Mailroom",
-      "rect": [
-        32,
-        0,
-        43,
-        8
-      ]
-    },
-    "reception": {
-      "label": "Manager's Office",
-      "rect": [
-        0,
-        8,
-        11,
-        17
-      ]
-    },
-    "openOffice": {
-      "label": "Open Office",
-      "rect": [
-        11,
-        8,
-        37,
-        17
-      ]
-    },
-    "dorm": {
-      "label": "Sleeping Quarters",
-      "rect": [
-        37,
-        8,
-        43,
-        17
-      ]
-    },
-    "lounge": {
-      "label": "Lounge",
-      "rect": [
-        0,
-        17,
-        11,
-        25
-      ]
-    },
-    "research": {
-      "label": "Research",
-      "rect": [
-        11,
-        17,
-        25,
-        25
-      ]
-    },
-    "whiteboard": {
-      "label": "Whiteboard",
-      "rect": [
-        25,
-        17,
-        34,
-        25
-      ]
-    },
-    "meeting": {
-      "label": "Meeting Room",
-      "rect": [
-        34,
-        17,
-        43,
-        25
-      ]
-    }
+    "library": { "label": "Library", "rect": [11, 1, 19, 8] },
+    "workshop": { "label": "Dev Room", "rect": [19, 2, 27, 8] },
+    "serverRoom": { "label": "Server Room", "rect": [23, 8, 30, 20] },
+    "mailroom": { "label": "Mailroom", "rect": [19, 20, 27, 26] },
+    "reception": { "label": "Manager's Office", "rect": [1, 8, 8, 20] },
+    "openOffice": { "label": "Open Office", "rect": [8, 8, 23, 20] },
+    "dorm": { "label": "Sleeping Quarters", "rect": [30, 6, 41, 11] },
+    "lounge": { "label": "Lounge", "rect": [1, 1, 11, 8] },
+    "research": { "label": "Research", "rect": [4, 20, 11, 25] },
+    "whiteboard": { "label": "Whiteboard", "rect": [11, 20, 19, 27] },
+    "meeting": { "label": "Meeting Room", "rect": [30, 17, 41, 22] },
+    "archive": { "label": "Archive", "rect": [27, 1, 35, 6] }
   },
   "tiles": [
-    "############VVVVVVVVV#######################",
-    "#BBBBBBBBBB#.ddd.ddd.#SSSSSSSSSS#MMMMMMMMMM#",
-    "#..........#.........#..........#..........#",
-    "#..........#.........X..........#..........#",
-    "#.BBB..BBB.#.ddd.ddd.#.SSS..SSS.#...TTTT...#",
-    "#..........#.........#..........#..........#",
-    "#....TT....#.........#..........#.........A#",
-    "#P........P#P.......P#P.........#..........#",
-    "#####DD########DD#########DD#######DD#######",
-    "#P........P#P.......................P#bb.bb#",
-    "#...RRRRR..#.........................#.....V",
-    "#..........#...ddd...ddd...ddd...ddd.#bb.bbV",
-    "E..........D.........................D.....V",
-    "E..........D.........................D.....V",
-    "#..........#...ddd...ddd...ddd...ddd.#bb.bbV",
-    "#..........#.........................#.....V",
-    "#P......sss#........................P#P...P#",
-    "#####DD##########DD##########DD####DD#######",
-    "#P.........#.dd.......dd.#P.......#........#",
-    "#.........K#.............#........#........#",
-    "#J........F#.............#........#.TTTTT..#",
-    "#..TT.....Q#......H......#........#.HHTHH..#",
-    "#..........#.............#........#.TTTTT..#",
-    "#.ssss....P#.............#........#........#",
-    "#..........#P...........P#WWWWWWWW#.......P#",
-    "##VVVVVVVV##################################"
+    "                                           ",
+    " ###################       #########       ",
+    " #JKFQ...ZZ#BBBBBBB#VVVVVVV#BBBBBBB#       ",
+    " #.........#.......#ddd.ddd#.......#       ",
+    " #...C.LL..#.BB.BB.#.......D...G...#       ",
+    " #.........D.......#ddd.ddd#P.....P#       ",
+    " #sss......D..TT...#.......######D##VVVVV# ",
+    " #P.......P#P.....P#..P...P#  #bb.bb.bb.PV ",
+    " ####DD#######DD####DD###X#####..........V ",
+    " #P....P#P............P#S.SSS.D....bb.bb.V ",
+    " #......#..............#......D.........PV ",
+    " #RRR...#..ddd.ddd.ddd.#.SS.SS############ ",
+    " #......#..............#......#            ",
+    " E......D..............D......#            ",
+    " E......D..............D......#            ",
+    " #......#..ddd.ddd.ddd.#.SS.SS#            ",
+    " #......#..............#......#            ",
+    " #......#..............#......############ ",
+    " #.sss..#..............#SSS...D.........PV ",
+    " #P....P#..P..........P#SSSA..D..TTTTT...V ",
+    " ####DD##DD###DD####DD#########..HHTHH...V ",
+    "    #......#.......#.......#  #..TTTTT..PV ",
+    "    #.dd.dd#P.....P#MMM....#  ##VVVVVVVVV# ",
+    "    #......#.......#.......#######VVVVV#   ",
+    "    #P..H.P#.......#...TTT.D.....D.....V   ",
+    "    ########.......#MMM....D.....D.....V   ",
+    "           #WWWWWWW###############.....V   ",
+    "           #########             #.d.d.V   ",
+    "                                 #.....V   ",
+    "                                 #VVVVV#   ",
+    "                                           "
   ]
 }

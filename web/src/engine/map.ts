@@ -1,5 +1,44 @@
-import raw from '../map.json';
+import falcon from '../map.json';
+import starDestroyer from '../map.star-destroyer.json';
 import { DEFAULT_ROOM, ROOM_IDS, type RoomId } from '../../../shared/rooms.config';
+
+interface RawMap {
+  tileSize: number;
+  walkable: string[];
+  entrance: number[];
+  rooms: Record<string, RoomDef>;
+  tiles: string[];
+}
+
+/** The office layouts you can pick from (Layout in the header). The first one is the default. */
+export const LAYOUTS = {
+  falcon: { label: 'Millennium Falcon', map: falcon as unknown as RawMap },
+  starDestroyer: { label: 'Star Destroyer', map: starDestroyer as unknown as RawMap },
+} as const;
+export type LayoutId = keyof typeof LAYOUTS;
+export const DEFAULT_LAYOUT: LayoutId = 'falcon';
+
+const LAYOUT_KEY = 'claude-office.layout';
+
+/** The layout picked in this browser (falls back to the default). */
+export function readLayout(): LayoutId {
+  try {
+    const v = localStorage.getItem(LAYOUT_KEY);
+    if (v && v in LAYOUTS) return v as LayoutId;
+  } catch {
+    /* storage blocked: use the default */
+  }
+  return DEFAULT_LAYOUT;
+}
+
+export function writeLayout(id: LayoutId) {
+  try {
+    if (id === DEFAULT_LAYOUT) localStorage.removeItem(LAYOUT_KEY);
+    else localStorage.setItem(LAYOUT_KEY, id);
+  } catch {
+    /* storage blocked: the choice lasts until reload */
+  }
+}
 
 export type Tile = [x: number, y: number];
 
@@ -29,16 +68,17 @@ export interface OfficeMap {
   roomAt(x: number, y: number): RoomId | undefined;
 }
 
-const FURNITURE_FREE = new Set(['.', 'D', 'E', 'X', '#', 'V']);
+const FURNITURE_FREE = new Set(['.', 'D', 'E', 'X', '#', 'V', ' ']);
 /** Furniture tall enough to hide someone standing just north of it. */
-const TALL = new Set(['B', 'S', 'M', 'K', 'F', 'J', 'W', 'A', 'R', '#', 'V']); // walls rise too
+const TALL = new Set(['B', 'S', 'M', 'K', 'F', 'J', 'W', 'A', 'R', 'Z', '#', 'V']); // walls rise too
 
-export function loadMap(): OfficeMap {
+export function loadMap(layout: LayoutId = DEFAULT_LAYOUT): OfficeMap {
+  const raw = LAYOUTS[layout].map;
   const tiles: string[] = raw.tiles;
   const h = tiles.length;
   const w = tiles[0].length;
   tiles.forEach((row, y) => {
-    if (row.length !== w) throw new Error(`map.json: row ${y} has ${row.length} tiles, expected ${w}`);
+    if (row.length !== w) throw new Error(`${layout} map: row ${y} has ${row.length} tiles, expected ${w}`);
   });
   const walkable = new Set<string>(raw.walkable);
   const at = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? tiles[y][x] : '#');
@@ -49,12 +89,12 @@ export function loadMap(): OfficeMap {
   };
 
   const rooms = {} as Record<RoomId, RoomDef>;
-  const rawRooms = raw.rooms as unknown as Record<string, RoomDef>;
+  const rawRooms = raw.rooms;
   for (const id of ROOM_IDS) {
     if (rawRooms[id]) rooms[id] = rawRooms[id];
-    else console.warn(`map.json has no room "${id}"; those workers will use "${DEFAULT_ROOM}"`);
+    else console.warn(`${layout} map has no room "${id}"; those workers will use "${DEFAULT_ROOM}"`);
   }
-  if (!rooms[DEFAULT_ROOM]) throw new Error(`map.json must define the default room "${DEFAULT_ROOM}"`);
+  if (!rooms[DEFAULT_ROOM]) throw new Error(`${layout} map must define the default room "${DEFAULT_ROOM}"`);
   for (const id of ROOM_IDS) rooms[id] ??= rooms[DEFAULT_ROOM];
 
   const roomAt = (x: number, y: number): RoomId | undefined => {
@@ -96,7 +136,7 @@ export function loadMap(): OfficeMap {
     overflow[id] = good.length ? other : [];
   }
 
-  return { w, h, tileSize: raw.tileSize, tiles, rooms, entrance: raw.entrance as Tile, spots, seats, overflow, at, isWalkable, setBlocked, roomAt };
+  return { w, h, tileSize: raw.tileSize, tiles, rooms, entrance: [raw.entrance[0], raw.entrance[1]], spots, seats, overflow, at, isWalkable, setBlocked, roomAt };
 }
 
 /** Small deterministic hash, used for stable per-tile / per-worker variation. */

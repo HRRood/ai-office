@@ -78,6 +78,33 @@ to the worker. Handy when Claude ended its turn with a question.
 
 **Mark all read** clears the unread count, and **Clear read** throws away the reports you've read.
 
+## The Archive: Claude settings
+
+The **Archive** (top right, next to the Dev Room) holds your Claude Code settings. Walk to its terminal
+and press **E**, or click **🗄️ Settings** in the header. Pick a file:
+
+- **User settings**: `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`), for every project
+- per project: **shared** `.claude/settings.json` (usually committed) and **local**
+  `.claude/settings.local.json` (just you). Projects are the ones in `office.projects.json` plus the
+  folders of sessions currently in the office.
+
+The **Common** tab edits the model, the default permission mode, the always allow / ask / deny rules and
+environment variables; **All settings (JSON)** shows the whole file. **Review changes** lists exactly
+what will change before **Save to file** writes it.
+
+The **🤖 Sub-agents** tab manages the helpers Claude can delegate to: yours in `~/.claude/agents/` (every
+project) and each project's `.claude/agents/`. Open one to edit its name (the file name), description
+(Claude reads it to decide when to delegate), tools, model, colour and instructions, or edit the whole
+file as text. **New sub-agent** creates one in the folder you pick. **Delete** renames the file to
+`<file>.office-deleted`, so you can get it back.
+
+Safety: the page sends a file id, never a path, so only these files can be touched; every request needs
+the page's access token. Settings that run commands on your machine (`hooks`, `statusLine`,
+`apiKeyHelper` and the other credential helpers) are read-only here and keep their value on save, so the
+office's own hooks can't be broken from the page. A save is refused if the file changed since you
+opened it, the previous version is kept as `<file>.office-backup`, and the new one is written to a temp
+file and renamed into place.
+
 ## Cost counter
 
 The header shows **💲 spent today**: what today's Claude Code usage would cost at Anthropic's API list
@@ -352,8 +379,8 @@ The server restarts by itself under `npm run dev`. Reload the page after that.
 ```jsonc
 {
   "tileSize": 16,
-  "walkable": [".", "D", "E"],      // tiles workers can walk on
-  "entrance": [0, 12],              // where new sessions walk in
+  "walkable": [".", "D", "E", "X"], // tiles workers can walk on
+  "entrance": [1, 13],              // where new sessions walk in
   "rooms": {
     "library": { "label": "Library", "rect": [0, 0, 11, 8] }  // wall rectangle [x0, y0, x1, y1], inclusive
   },
@@ -374,6 +401,21 @@ The server restarts by itself under `npm run dev`. Reload the page after that.
 | `H` | holo-projector | `F` | fridge |
 | `J` | jukebox | `Q` | beer taps |
 | `S` | server rack | `M` | cargo crates |
+| `C` | holo-chess table | `Z` | arcade cabinet |
+| `G` | archive terminal (press E: Claude settings) | | |
+| ` ` (space) | open space outside the hull: nothing is drawn, so the ship's outline shows | | |
+
+The default layout is the Millennium Falcon seen from above, nose to the right: the rooms form the
+round saucer (Manager's Office at the rear with the boarding ramp, Open Office as the main hold), the
+Sleeping Quarters and Meeting Room sit in the two mandibles, and a tube from the Mailroom (the cargo
+hold) leads to the cockpit pod on the starboard side.
+
+A second layout, the Star Destroyer (`web/src/map.star-destroyer.json`), is a stepped wedge seen from
+above, nose to the right: the engine block at the stern (Lounge, Manager's Office with the hangar
+airlock, Research), the main decks narrowing towards the nose, and the Sleeping Quarters at the tip.
+Switch between layouts with **Layout** in the header; the choice is remembered per browser. To add
+your own, create another map file in the same format and register it in `LAYOUTS` in
+`web/src/engine/map.ts`.
 
 Rules:
 
@@ -412,7 +454,8 @@ server/state.ts              session state machine, mailbox
 server/launcher.ts           background sessions started by the Manager
 server/index.ts              Express + ws, endpoints and security checks
 office.projects.example.json template for your (git-ignored) office.projects.json
-web/src/map.json             office layout
+web/src/map.json             office layout (Millennium Falcon, the default)
+web/src/map.star-destroyer.json  Star Destroyer layout
 web/src/engine/              map, A* pathfinding, tile + sprite art, holidays, canvas renderer
 web/src/components/          canvas, side panel, talk + launch dialogs
 ideas.md                     feature ideas checklist (built + backlog)

@@ -82,6 +82,11 @@ export class Launcher {
     };
   }
 
+  /** The configured project folders (full paths stay on the server). */
+  projectPaths(): Array<{ name: string; path: string }> {
+    return this.config().cfg?.projects ?? [];
+  }
+
   isHeadless(sessionId: string) {
     return this.headless.has(sessionId);
   }

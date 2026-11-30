@@ -485,6 +485,13 @@ export class OfficeState {
     return this.cwds.get(sessionId);
   }
 
+  /** Working folders of the sessions in the office, with their project names. */
+  sessionFolders(): Array<{ name: string; path: string }> {
+    const out: Array<{ name: string; path: string }> = [];
+    for (const [id, cwd] of this.cwds) out.push({ name: this.sessions.get(id)?.project ?? cwd.split(/[\\/]/).pop() ?? cwd, path: cwd });
+    return out;
+  }
+
   /** The Manager sent the guard. Returns an error string, or null. */
   startWaking(sessionId: string): string | null {
     const s = this.sessions.get(sessionId);

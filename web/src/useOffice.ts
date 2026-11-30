@@ -58,6 +58,105 @@ export function releaseQuestion(id: string): Promise<string | null> {
   return postWithToken('/question/release', { id });
 }
 
+// ---------- the Archive: Claude Code settings ----------
+
+export interface SettingsFileInfo {
+  id: string;
+  label: string;
+  scope: 'user' | 'project' | 'local';
+  path: string;
+  exists: boolean;
+}
+export interface LoadedSettingsFile {
+  file: SettingsFileInfo;
+  settings: Record<string, unknown>;
+  mtime: number | null;
+  invalid?: string;
+}
+
+async function getWithToken<T>(path: string): Promise<T | { error: string }> {
+  if (!token) return { error: 'not connected to the office server' };
+  try {
+    const res = await fetch(`${API}${path}`, { headers: { 'x-office-token': token } });
+    const body = (await res.json().catch(() => ({}))) as T & { error?: string };
+    return res.ok ? body : { error: body.error ?? `server said ${res.status}` };
+  } catch {
+    return { error: 'could not reach the office server' };
+  }
+}
+
+/** The settings files the Archive can open (user, and shared/local per project). */
+export function listSettingsFiles() {
+  return getWithToken<{ files: SettingsFileInfo[]; readOnlyKeys: string[] }>('/settings/files');
+}
+
+export function loadSettingsFile(id: string) {
+  return getWithToken<LoadedSettingsFile>(`/settings/file?id=${encodeURIComponent(id)}`);
+}
+
+/** Save a settings file. Fails with `conflict` when it changed on disk since it was loaded. */
+export async function saveSettingsFile(id: string, settings: Record<string, unknown>, mtime: number | null): Promise<{ mtime: number } | { error: string; conflict?: boolean }> {
+  if (!token) return { error: 'not connected to the office server' };
+  try {
+    const res = await fetch(`${API}/settings/file`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-office-token': token },
+      body: JSON.stringify({ id, settings, mtime }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { mtime?: number; error?: string };
+    if (res.ok && typeof body.mtime === 'number') return { mtime: body.mtime };
+    return { error: body.error ?? `server said ${res.status}`, conflict: res.status === 409 };
+  } catch {
+    return { error: 'could not reach the office server' };
+  }
+}
+
+// ---------- the Archive: sub-agent definitions ----------
+
+export interface AgentDirInfo {
+  id: string;
+  label: string;
+  scope: 'user' | 'project';
+  path: string;
+}
+export interface AgentFileInfo {
+  id: string;
+  dirId: string;
+  name: string;
+  path: string;
+  description: string;
+}
+
+export function listAgentFiles() {
+  return getWithToken<{ dirs: AgentDirInfo[]; files: AgentFileInfo[] }>('/agents/files');
+}
+
+export function loadAgentFile(id: string) {
+  return getWithToken<{ id: string; name: string; dirId: string; path: string; text: string; mtime: number }>(`/agents/file?id=${encodeURIComponent(id)}`);
+}
+
+/** Create (`dirId` + `name`) or update (`id`, optionally renamed to `name`) a sub-agent file. */
+export async function saveAgentFile(body: { id?: string; dirId?: string; name: string; text: string; mtime?: number }): Promise<{ id: string; mtime: number } | { error: string; conflict?: boolean }> {
+  if (!token) return { error: 'not connected to the office server' };
+  try {
+    const res = await fetch(`${API}/agents/file`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-office-token': token },
+      body: JSON.stringify(body),
+    });
+    const b = (await res.json().catch(() => ({}))) as { id?: string; mtime?: number; error?: string };
+    if (res.ok && b.id && typeof b.mtime === 'number') return { id: b.id, mtime: b.mtime };
+    return { error: b.error ?? `server said ${res.status}`, conflict: res.status === 409 };
+  } catch {
+    return { error: 'could not reach the office server' };
+  }
+}
+
+/** Remove a sub-agent (the server keeps it as <file>.office-deleted). */
+export function deleteAgentFile(id: string): Promise<string | null> {
+  return postWithToken('/agents/delete', { id });
+}
+
 /** Mark every report on the Manager's desk read. */
 export function markAllReportsRead(): Promise<string | null> {
   return postWithToken('/reports/read-all', {});

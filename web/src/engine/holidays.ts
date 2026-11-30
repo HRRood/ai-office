@@ -225,8 +225,14 @@ export class HolidayDecor {
 
   /** Floor tiles decorations stand on this season: nobody walks or stands there. */
   blockedTiles(h: Holiday): Tile[] {
-    if (h === 'sinterklaas') return [...this.shoeTiles, ...this.sintGifts.map((g) => g.tile)];
-    if (h === 'christmas') return this.bigTree?.tiles ?? [];
+    // gifts never block anyone: people step around them (and over them, at a pinch)
+    if (h === 'sinterklaas') return [...this.shoeTiles];
+    if (h === 'christmas' && this.bigTree) {
+      // only the tree itself: the 2 x 2 tiles under its trunk and lowest branches, not the pile of presents
+      const tx = Math.round(this.bigTree.cx / this.map.tileSize);
+      const r = this.bigTree.row;
+      return [[tx - 1, r - 1], [tx, r - 1], [tx - 1, r], [tx, r]];
+    }
     return [];
   }
 

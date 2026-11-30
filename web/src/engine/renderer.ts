@@ -13,7 +13,7 @@
 import { ENTRANCE_ROOM, SLEEP_ROOM, type RoomId } from '../../../shared/rooms.config';
 import { REPORT_ACTION, type SessionState, type WorkerStatus } from '../../../shared/types';
 import { displayName, shorten } from '../../../shared/names';
-import { hash, loadMap, type OfficeMap, type Tile } from './map';
+import { hash, loadMap, type LayoutId, type OfficeMap, type Tile } from './map';
 import { HOLIDAY_INFO, HolidayDecor, currentDate, currentHoliday, giftsUnderTree, santaHat, type DecorView, type Holiday } from './holidays';
 import { findPath } from './pathfinding';
 import { ARCHETYPES, CHAR_SCALE, SESSION_COLORS, SKINS, SPRITE_FEET, SPRITE_HEAD, SPRITE_UNITS, getSprite, type Dir, type Frame, type Look } from './sprites';
@@ -210,13 +210,26 @@ const BOSS_SPEAK_MS = 3000; // lights stay dimmed this long after he speaks
 /** The guard: keeps watch over the Sleeping Quarters and fetches sleepers when the Manager asks. */
 const GUARD_ID = 'npc:guard';
 const GUARD_IDLE = ['All quiet.', 'Lights out means lights out.', 'Nobody sleeps on my watch… except them.', 'Shh. They’re resting.'];
+/** What the guard says on his rounds (`where` is the room he's heading to, or the cockpit / a corridor). */
+const GUARD_PATROL: Array<(where: string) => string> = [
+  (w) => `Checking the ${w}.`,
+  (w) => `Patrolling the ${w}.`,
+  (w) => `${w[0].toUpperCase()}${w.slice(1)}: secure.`,
+  () => 'Nothing to report.',
+  () => 'Keep it moving, people.',
+];
+/** Rest at the post between rounds (ms), and how many stops one round has. */
+const GUARD_REST_MS: [number, number] = [20_000, 40_000];
+const GUARD_STOPS: [number, number] = [3, 5];
+/** The guard's walking pace on patrol, as a fraction of the normal walking speed. */
+const GUARD_PATROL_SPEED = 0.4;
 /** You: walk around with the arrow keys / WASD and press E to talk to someone. */
 export const PLAYER_ID = 'npc:you';
 /** Default names of the non-session characters (for the rename card). */
 export const NPC_INFO: Record<string, { name: string; role: string }> = {
   'npc:you': { name: 'You', role: 'That\'s you. Walk with the arrow keys / WASD, press E to talk.' },
   'npc:boss': { name: 'The Manager', role: 'Runs the Manager\'s Office, hands out new tasks and collects the reports. Press E next to him to read them, or to wake a sleeper.' },
-  'npc:guard': { name: 'The Guard', role: 'Watches the Sleeping Quarters and fetches sleepers when the Manager sends him.' },
+  'npc:guard': { name: 'Captain Rex', role: 'The guard: watches the Sleeping Quarters, patrols the ship every so often, and fetches sleepers when the Manager sends him.' },
   'npc:sint': { name: 'Sinterklaas', role: 'Holiday visitor (15 Nov – 5 Dec).' },
   'npc:piet:0': { name: 'Piet', role: 'Holiday visitor (15 Nov – 5 Dec).' },
   'npc:piet:1': { name: 'Piet', role: 'Holiday visitor (15 Nov – 5 Dec).' },
@@ -368,8 +381,8 @@ export class OfficeRenderer {
   /** Who you're close enough to talk to. */
   private nearbyId: string | null = null;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
-    this.map = loadMap();
+  constructor(private readonly canvas: HTMLCanvasElement, layout?: LayoutId) {
+    this.map = loadMap(layout);
     this.layers = renderLayers(this.map);
     this.ctx = canvas.getContext('2d')!;
     this.animated = this.findAnimatedTiles();
@@ -634,6 +647,18 @@ export class OfficeRenderer {
   interact() {
     const target = this.nearbyId ? this.workers.get(this.nearbyId) : undefined;
     const me = this.workers.get(PLAYER_ID);
+    if (!target && me && this.nearTerminal) {
+      me.action = 'Opening the archives…';
+      me.actionAt = performance.now();
+      this.onArchive?.();
+      return;
+    }
+    if (!target && me && this.nearBilliards) {
+      me.action = 'Chalking the cue…';
+      me.actionAt = performance.now();
+      this.onBilliards?.();
+      return;
+    }
     if (!target || !me) return;
     const now = performance.now();
     this.poke(target.id); // they hop and turn to you
@@ -773,7 +798,27 @@ export class OfficeRenderer {
       }
     }
     this.nearbyId = best;
+    // ...or to the Archive terminal or the billiards table (people first)
+    this.nearTerminal = !best && this.nearTile(me, 'G');
+    this.nearBilliards = !best && !this.nearTerminal && this.nearTile(me, 'L');
   }
+  /** Is a tile of kind `c` within reach of your feet? */
+  private nearTile(me: Worker, c: string) {
+    const fx = me.x + FOOT_X;
+    const fy = me.y + FOOT_Y;
+    for (let ty = Math.floor(fy) - 2; ty <= Math.floor(fy) + 2; ty++)
+      for (let tx = Math.floor(fx) - 2; tx <= Math.floor(fx) + 2; tx++)
+        if (this.map.at(tx, ty) === c && Math.hypot(tx + 0.5 - fx, (ty + 0.5 - fy) * 1.2) < 1.9) return true;
+    return false;
+  }
+  /** You stand at the billiards table in the lounge (press E to play). */
+  private nearBilliards = false;
+  /** Pressing E at the billiards table. */
+  onBilliards?: () => void;
+  /** You stand at the Archive terminal (press E for Claude's settings). */
+  private nearTerminal = false;
+  /** Pressing E at the Archive terminal. */
+  onArchive?: () => void;
 
   // ---------- picking ----------
 
@@ -991,7 +1036,9 @@ export class OfficeRenderer {
   private update(dt: number) {
     for (const w of [...this.workers.values()]) {
       if (w.id === PLAYER_ID) continue; // moved by the keyboard in updatePlayer
-      let budget = WALK_SPEED * dt * (w.id.startsWith('npc:piet') ? PIET_SPEED : 1);
+      // the guard strolls on his rounds, but hurries when the Manager sends him for a sleeper
+      const pace = w.id.startsWith('npc:piet') ? PIET_SPEED : w.id === GUARD_ID && !this.guardTarget ? GUARD_PATROL_SPEED : 1;
+      let budget = WALK_SPEED * dt * pace;
       while (budget > 0 && w.path.length) {
         const [tx, ty] = w.path[0];
         const dx = tx - w.x;
@@ -1078,8 +1125,8 @@ export class OfficeRenderer {
     if (!guard) {
       const [x, y] = post;
       guard = {
-        id: GUARD_ID, sessionId: GUARD_ID, isSub: false, name: 'The Guard',
-        look: { archetype: 'pilot', color: '#8a2a2a', skin: '#c68642' },
+        id: GUARD_ID, sessionId: GUARD_ID, isSub: false, name: NPC_INFO[GUARD_ID].name,
+        look: { archetype: 'clone', color: '#2f6fd6', skin: '#c68642' }, // Captain Rex: 501st blue
         room: SLEEP_ROOM, spot: [x, y], x, y, path: [], dir: 'down', walked: 0,
         status: 'resting', action: 'All quiet.', actionAt: now, leaving: false,
       };
@@ -1108,14 +1155,64 @@ export class OfficeRenderer {
     } else if (!target && this.guardTarget) {
       this.guardTarget = null;
       this.guardArrived = false;
+      this.guardStopsLeft = 0;
+      this.guardPatrolAt = now + this.guardRest();
       this.walkTo(guard, post);
       guard.action = 'Back to my post.';
       guard.actionAt = now;
-    } else if (!target && !guard.path.length && now - guard.actionAt > 30000) {
-      guard.action = GUARD_IDLE[Math.floor(Math.random() * GUARD_IDLE.length)];
-      guard.actionAt = now;
+    } else if (!target && !guard.path.length) {
+      // patrol rounds: a few stops around the ship, then back to the post for a rest
+      if (!this.guardPatrolAt) this.guardPatrolAt = now + this.guardRest();
+      const atPost = guard.x === post[0] && guard.y === post[1];
+      if (this.guardStopsLeft > 0) {
+        this.guardStopsLeft--;
+        const stop = this.guardStopsLeft > 0 ? this.patrolStop(guard) : null;
+        if (stop) {
+          this.walkTo(guard, stop.tile);
+          guard.action = GUARD_PATROL[Math.floor(Math.random() * GUARD_PATROL.length)](stop.where);
+        } else {
+          this.guardStopsLeft = 0;
+          this.guardPatrolAt = now + this.guardRest();
+          this.walkTo(guard, post);
+          guard.action = 'Rounds done. Back to my post.';
+        }
+        guard.actionAt = now;
+      } else if (atPost && now > this.guardPatrolAt) {
+        const [lo, hi] = GUARD_STOPS;
+        this.guardStopsLeft = lo + Math.floor(Math.random() * (hi - lo + 1)) + 1; // +1: the walk home
+      } else if (atPost && now - guard.actionAt > 30000) {
+        guard.action = GUARD_IDLE[Math.floor(Math.random() * GUARD_IDLE.length)];
+        guard.actionAt = now;
+      }
     }
   }
+
+  private guardRest() {
+    const [lo, hi] = GUARD_REST_MS;
+    return lo + Math.random() * (hi - lo);
+  }
+
+  /**
+   * A random place for the guard to check: a free floor tile anywhere on board (a room, a corridor or the
+   * cockpit), a fair walk from where he stands, and never the Manager's chair or someone's spot.
+   */
+  private patrolStop(guard: Worker): { tile: Tile; where: string } | null {
+    if (!this.patrolTiles) {
+      this.patrolTiles = [];
+      for (let y = 0; y < this.map.h; y++)
+        for (let x = 0; x < this.map.w; x++) if (this.map.at(x, y) === '.') this.patrolTiles.push([x, y]);
+    }
+    for (let i = 0; i < 30; i++) {
+      const t = this.patrolTiles[Math.floor(Math.random() * this.patrolTiles.length)];
+      if (!t || Math.abs(t[0] - guard.x) + Math.abs(t[1] - guard.y) < 6) continue;
+      if (!this.map.isWalkable(t[0], t[1]) || this.occupied.has(`${t[0]},${t[1]}`)) continue;
+      const room = this.map.roomAt(t[0], t[1]);
+      const where = room ? this.map.rooms[room].label : this.map.at(t[0] + 1, t[1]) === 'V' || this.map.at(t[0], t[1] + 1) === 'V' ? 'cockpit' : 'corridors';
+      return { tile: t, where };
+    }
+    return null;
+  }
+  private patrolTiles: Tile[] | null = null;
 
   private bossTiles(): Tile[] {
     return this.bossSeat ? [this.bossSeat] : [];
@@ -1233,6 +1330,9 @@ export class OfficeRenderer {
   /** Worker the guard is fetching. */
   private guardTarget: string | null = null;
   private guardArrived = false;
+  /** Patrol rounds: when the next round starts, and how many stops are left on the current one. */
+  private guardPatrolAt = 0;
+  private guardStopsLeft = 0;
   private bossNextLine = 0;
   /** He looks around the room now and then; the cape sways while he turns. */
   private bossDir: Dir = 'down';
@@ -1344,7 +1444,7 @@ export class OfficeRenderer {
   /** Face the furniture next to your spot (desk above you -> face up, etc.). */
   private restingDir(w: Worker): Dir {
     const [x, y] = [Math.round(w.x), Math.round(w.y)];
-    const furniture = (c: string) => !'.DE#V'.includes(c);
+    const furniture = (c: string) => !'.DE#V '.includes(c);
     if (furniture(this.map.at(x, y - 1))) return 'up';
     if (furniture(this.map.at(x - 1, y))) return 'left';
     if (furniture(this.map.at(x + 1, y))) return 'right';
@@ -1364,6 +1464,7 @@ export class OfficeRenderer {
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     this.planMode();
     ctx.drawImage(this.layers.floor, 0, 0, map.w * T * s, map.h * T * s);
+    this.drawFloorLabels();
 
     // back to front: by row, then along the row
     const sorted = [...this.workers.values()].sort((a, b) => a.y - b.y || a.x - b.x);
@@ -1529,6 +1630,34 @@ export class OfficeRenderer {
     }
   }
 
+  /**
+   * Room names stencilled on the floor, like deck markings: faint paint along each room's back wall, under
+   * the furniture and the crew. (The bright sign only shows on the room you hover or select.)
+   */
+  private drawFloorLabels() {
+    const { ctx, map, scale: s } = this;
+    const T = map.tileSize;
+    this.planMode();
+    ctx.textBaseline = 'top';
+    for (const [id, room] of Object.entries(map.rooms)) {
+      if (map.rooms[id as RoomId] !== room) continue; // alias for a missing room
+      const [x0, y0, x1] = room.rect;
+      const text = room.label.toUpperCase();
+      const roomW = (x1 - x0 - 1) * T - 9; // plan units
+      let size = 5.2; // plan units
+      ctx.font = this.font(size * s, 800);
+      const w = ctx.measureText(text).width / s;
+      if (w > roomW) {
+        size *= roomW / w;
+        ctx.font = this.font(size * s, 800);
+      }
+      ctx.fillStyle = 'rgba(225,235,255,0.18)';
+      // a little way in from the back wall, so the wall doesn't hide it
+      ctx.fillText(text, this.px(x0 + 1) + 7 * s, this.py(y0 + 1) + 6 * s);
+    }
+  }
+
+  /** The hovered or selected room's sign, and the cantina's neon sign at night. */
   private drawRoomLabels() {
     const { ctx, map } = this;
     this.screenMode();
@@ -1539,6 +1668,8 @@ export class OfficeRenderer {
       if (map.rooms[id as RoomId] !== room) continue; // alias for a missing room
       const [x0, y0] = room.rect;
       const cantina = this.evening && id === CANTINA;
+      const active = this.sel.roomId === id || (this.hover?.kind === 'room' && this.hover.roomId === id);
+      if (!active && !cantina) continue; // the rest are painted on the floor (drawFloorLabels)
       const text = cantina ? '🍺 CANTINA' : room.label.toUpperCase();
       const w = ctx.measureText(text).width;
       // A sign hanging just inside the room's back corner (the top of its floor diamond), level with the
@@ -1546,7 +1677,6 @@ export class OfficeRenderer {
       const [ax, ay] = this.worldScreen(x0 + 1, y0 + 1, WALL_RISE);
       const x = ax - w / 2;
       const y = ay + 6 * this.scale;
-      const active = this.sel.roomId === id || (this.hover?.kind === 'room' && this.hover.roomId === id);
       const ph = size + 6 * this.dpr;
       ctx.save();
       ctx.shadowColor = 'rgba(0,0,0,0.3)';
@@ -1587,17 +1717,15 @@ export class OfficeRenderer {
     const k = w.isSub ? SUB_SCALE : 1;
     const size = SPRITE_UNITS * s * k;
     const u = size / SPRITE_UNITS;
-    const moving = w.path.length > 0;
-    // a smooth breathing bob while working (same 800 ms rhythm as the old 1-unit hop)
-    const bob = !moving && w.status === 'working' ? (1 - Math.cos((t / 400) * Math.PI)) / 2 : 0;
+    // standing still means standing still: no idle bob (pokes and dancing still hop, below)
     const p0 = this.pokes.get(w.id);
     const p = p0 === undefined ? 1 : (performance.now() - p0) / POKE_MS;
     let hop = p < 1 ? Math.sin(p * Math.PI) * 6 : 0;
     if (p >= 1 && this.partying(w)) hop = Math.abs(Math.sin(((t + (hash(w.id) % 4) * 120) / BEAT_MS) * Math.PI)) * 1.5;
     const [fx, fy] = this.feetOf(w);
     const x = fx - SPRITE_FEET[0] * u;
-    const y = fy - SPRITE_FEET[1] * u - (bob + hop) * s;
-    return { x, y, size, u, fx, fy, hx: x + SPRITE_HEAD[0] * u, hy: y + SPRITE_HEAD[1] * u, foot: 16 * s * k, hop, lift: bob + hop };
+    const y = fy - SPRITE_FEET[1] * u - hop * s;
+    return { x, y, size, u, fx, fy, hx: x + SPRITE_HEAD[0] * u, hy: y + SPRITE_HEAD[1] * u, foot: 16 * s * k, hop, lift: hop };
   }
 
   /**
@@ -1942,7 +2070,7 @@ export class OfficeRenderer {
       const fresh = now - w.actionAt < (npcVisitor ? NPC_BUBBLE_MS : FRESH_BUBBLE_MS);
       const cheers = party && (t + (hash(w.id) % 9000)) % 9000 < 1800;
       const atDoor = w.id === PLAYER_ID && this.nearbyId === null && this.onAirlock(w);
-      const hint = w.id === PLAYER_ID && (this.nearbyId !== null || atDoor);
+      const hint = w.id === PLAYER_ID && (this.nearbyId !== null || atDoor || this.nearTerminal || this.nearBilliards);
       const show = hint
         ? true
         : party
@@ -1961,6 +2089,8 @@ export class OfficeRenderer {
           if (who) label = `[E] Talk to ${who.name}`;
         }
         if (atDoor && !fresh) label = '← Keep walking to leave the office';
+        if (w.id === PLAYER_ID && !this.nearbyId && this.nearTerminal && !fresh) label = '[E] Open the archives (Claude settings)';
+        if (w.id === PLAYER_ID && !this.nearbyId && this.nearBilliards && !fresh) label = '[E] Play billiards';
         const text = truncate(ctx, label, bfs * maxChars * 0.62);
         bubble = {
           text,

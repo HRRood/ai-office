@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { RoomId } from '../../../shared/rooms.config';
 import type { SessionState } from '../../../shared/types';
+import type { LayoutId } from '../engine/map';
 import { OfficeRenderer, type CameraState, type Pick, type Selection } from '../engine/renderer';
 
 /** Camera controls the side panel can call. */
@@ -33,11 +34,17 @@ interface Props {
   unreadReports: number;
   /** Claude's questions waiting at the Manager's desk. */
   openQuestions: number;
+  /** You pressed E at the Archive terminal. */
+  onArchive: () => void;
+  /** You pressed E at the billiards table in the lounge. */
+  onBilliards: () => void;
+  /** Which ship the office is laid out in. Read once on mount: give the component a `key` to switch. */
+  layout: LayoutId;
 }
 
 const DRAG_THRESHOLD = 5; // px before a press becomes a pan
 
-export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCamera, workerName, onTalk, nicknames, onManager, unreadReports, openQuestions }: Props) {
+export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCamera, workerName, onTalk, nicknames, onManager, unreadReports, openQuestions, onArchive, onBilliards, layout }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<OfficeRenderer | null>(null);
@@ -51,14 +58,20 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
   onTalkRef.current = onTalk;
   const onManagerRef = useRef(onManager);
   onManagerRef.current = onManager;
+  const onArchiveRef = useRef(onArchive);
+  onArchiveRef.current = onArchive;
+  const onBilliardsRef = useRef(onBilliards);
+  onBilliardsRef.current = onBilliards;
 
   useEffect(() => {
     const canvas = canvasRef.current!;
-    const renderer = new OfficeRenderer(canvas);
+    const renderer = new OfficeRenderer(canvas, layout);
     rendererRef.current = renderer;
     if (import.meta.env.DEV) (window as unknown as { __office: OfficeRenderer }).__office = renderer; // debugging aid
     renderer.onTalk = (id) => onTalkRef.current(id);
     renderer.onManager = () => onManagerRef.current();
+    renderer.onArchive = () => onArchiveRef.current();
+    renderer.onBilliards = () => onBilliardsRef.current();
     renderer.onPlayerAway = setAway;
     setAway(renderer.isPlayerAway);
     renderer.onCameraChange = (c) => {

@@ -4,6 +4,8 @@ import { createServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { CostTracker } from './costs';
 import { Launcher } from './launcher';
+import { READ_ONLY_KEYS, findSettingsFile, listSettingsFiles, readSettings, writeSettings } from './settings';
+import { deleteAgent, listAgents, readAgent, resolveAgent, saveAgent } from './agents';
 import { OfficeState, PROMPT_MAX_CHARS, REPORT_MAX_CHARS } from './state';
 import { ROOM_LABELS } from '../shared/rooms.config';
 import type { AskedQuestion, OfficeEvent, ServerMessage } from '../shared/types';
@@ -46,7 +48,7 @@ app.post('/event', express.json({ limit: '128kb' }), (req, res) => {
 
 // CORS only for localhost pages (the Vite dev server runs on another port). Anyone else gets no
 // CORS headers, so the browser refuses to send the request.
-app.use(['/prompt', '/launch', '/projects', '/dismiss', '/reports/read', '/reports/read-all', '/reports/clear', '/question/answer', '/question/release', '/wake'], (req, res, next) => {
+app.use(['/prompt', '/launch', '/projects', '/dismiss', '/reports/read', '/reports/read-all', '/reports/clear', '/settings/files', '/settings/file', '/agents/files', '/agents/file', '/agents/delete', '/question/answer', '/question/release', '/wake'], (req, res, next) => {
   const origin = req.headers.origin;
   if (origin && LOCAL_ORIGIN.test(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -121,6 +123,77 @@ app.post('/reports/read-all', (req, res) => {
 app.post('/reports/clear', (req, res) => {
   if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
   res.json({ ok: true, removed: office.clearReadReports() });
+});
+
+// ---------- the Archive: Claude Code settings (user and per project) ----------
+
+/** Projects whose settings can be edited: configured ones first, then the folders of sessions here now. */
+const settingsProjects = () => [...launcher.projectPaths(), ...office.sessionFolders()];
+
+app.get('/settings/files', (req, res) => {
+  if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
+  res.json({ files: listSettingsFiles(settingsProjects()), readOnlyKeys: READ_ONLY_KEYS });
+});
+
+app.get('/settings/file', (req, res) => {
+  if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
+  const f = findSettingsFile(settingsProjects(), String(req.query.id ?? ''));
+  if (!f) return res.status(404).json({ error: 'unknown settings file' });
+  try {
+    res.json({ file: f, ...readSettings(f) });
+  } catch (e) {
+    res.status(500).json({ error: (e as Error).message });
+  }
+});
+
+app.post('/settings/file', express.json({ limit: '300kb' }), (req, res) => {
+  if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
+  const f = findSettingsFile(settingsProjects(), String(req.body?.id ?? ''));
+  if (!f) return res.status(404).json({ error: 'unknown settings file' });
+  const mtime = typeof req.body?.mtime === 'number' ? req.body.mtime : null;
+  try {
+    const r = writeSettings(f, req.body?.settings, mtime);
+    if ('error' in r) return res.status(r.conflict ? 409 : 400).json({ error: r.error });
+    res.json({ ok: true, mtime: r.mtime });
+  } catch (e) {
+    res.status(500).json({ error: (e as Error).message });
+  }
+});
+
+// ---------- the Archive: sub-agent definitions (yours and per project) ----------
+
+app.get('/agents/files', (req, res) => {
+  if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
+  res.json(listAgents(settingsProjects()));
+});
+
+app.get('/agents/file', (req, res) => {
+  if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
+  const r = resolveAgent(settingsProjects(), String(req.query.id ?? ''));
+  if (!r) return res.status(404).json({ error: 'unknown agent file' });
+  try {
+    res.json({ id: req.query.id, name: r.name, dirId: r.dir.id, path: r.path, ...readAgent(r.path) });
+  } catch (e) {
+    res.status(404).json({ error: (e as Error).message });
+  }
+});
+
+app.post('/agents/file', express.json({ limit: '160kb' }), (req, res) => {
+  if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
+  try {
+    const r = saveAgent(settingsProjects(), req.body ?? {});
+    if ('error' in r) return res.status(r.conflict ? 409 : 400).json({ error: r.error });
+    res.json(r);
+  } catch (e) {
+    res.status(500).json({ error: (e as Error).message });
+  }
+});
+
+app.post('/agents/delete', express.json({ limit: '4kb' }), (req, res) => {
+  if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
+  const r = deleteAgent(settingsProjects(), String(req.body?.id ?? ''));
+  if ('error' in r) return res.status(404).json(r);
+  res.json(r);
 });
 
 // ---------- waking: the Manager sends the guard to fetch a sleeping session ----------

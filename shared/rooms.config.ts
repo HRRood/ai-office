@@ -18,6 +18,7 @@ export const ROOM_IDS = [
   'lounge',
   'openOffice',
   'dorm',
+  'archive',
 ] as const;
 
 export type RoomId = (typeof ROOM_IDS)[number];
@@ -34,6 +35,7 @@ export const ROOM_LABELS: Record<RoomId, string> = {
   lounge: 'Lounge',
   openOffice: 'Open Office',
   dorm: 'Sleeping Quarters', // long-idle sessions sleep here until the guard fetches them
+  archive: 'Archive', // Claude's settings: press E at the terminal (also where skills are looked up)
 };
 
 /** Where sessions go after a long time without activity. */
@@ -71,6 +73,8 @@ export const TOOL_ROOMS: Record<string, RoomId> = {
   SendMessage: 'meeting',
   // Talking to the user
   AskUserQuestion: 'reception',
+  // Looking up a skill's instructions
+  Skill: 'archive',
 };
 
 /** Tool name prefix -> room (checked after TOOL_ROOMS). */
@@ -170,5 +174,6 @@ export function roomPurpose(room: RoomId): string[] {
   for (const [prefix, r] of TOOL_PREFIX_ROOMS) if (r === room) out.push(`${prefix}* tools`);
   if (room === DEFAULT_ROOM) out.push('any other tool');
   if (room === SLEEP_ROOM) out.push('sessions idle for a long time (ask the Manager to wake them)');
+  if (room === 'archive') out.push('your Claude settings: walk to the terminal and press E');
   return out;
 }

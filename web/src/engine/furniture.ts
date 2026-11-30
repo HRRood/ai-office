@@ -541,9 +541,16 @@ export function drawFurniture(ctx: Ctx, c: string, x: number, y: number, map?: O
       const fabric = '#7a5a8e';
       const l = map?.at(x - 1, y) === 's';
       const r = map?.at(x + 1, y) === 's';
+      // Face into the room: away from a wall right behind it, else toward the middle of the room. The
+      // model faces +y (down the map); facing up mirrors it front to back.
+      const up = sofaFacesUp(map, x, y);
+      const orient = (mm: Mesh) => {
+        if (up) mm.translate(0, 20.4, 0).scale(1, -1, 1);
+      };
       span(ctx, map, 's', x, y, (x0, w, jl, jr) => {
         bandShadow(ctx, jl, jr, 14.4, 16.4, 0.32);
         const s = new Mesh(3);
+        orient(s);
         s.box(x0, 6.5, 0, w, 0.6, 1, '#1d1622'); // shadowed foot
         s.box(x0, 5.5, 0.8, w, 9.4, 3.6, fabric, { bevel: 0.5 });
         s.box(x0, 4, 0.8, w, 3, 9.2, mix(fabric, '#000000', 0.12), { bevel: 0.6 });
@@ -554,6 +561,7 @@ export function drawFurniture(ctx: Ctx, c: string, x: number, y: number, map?: O
       const ca = l ? 0.25 : 2.9;
       const cb = r ? 15.75 : 13.1;
       const cu = new Mesh(rnd);
+      orient(cu);
       cu.push().translate(0, 7.6, 4.6).rotateX(-0.2);
       cu.box(ca, -0.9, 0, cb - ca, 1.9, 5.6, mix(fabric, '#ffffff', 0.04), { chamfer: 0.6, bevel: 0.8, bevelH: 0.6 });
       cu.pop();
@@ -850,5 +858,182 @@ export function drawFurniture(ctx: Ctx, c: string, x: number, y: number, map?: O
       halo(ctx, [4.3, 11.3, 20], 2.4, '232,83,74', 0.4);
       break;
     }
+    case 'L': {
+      // carom billiards table (no pockets): a two-tile run, mahogany frame, green felt, three balls
+      const wood = '#5a3220';
+      const woodTop = '#7a4a2e';
+      const felt = '#2f8a55';
+      span(ctx, map, 'L', x, y, (x0, w, l, r) => {
+        bandShadow(ctx, l, r, 13.8, 16.2, 0.34);
+        const bx0 = l ? x0 : x0 + 0.6;
+        const bx1 = r ? x0 + w : x0 + w - 0.6;
+        const leg = (lx: number) => {
+          m.box(lx, 5.2, 0, 1.6, 1.6, 4.6, '#3a2014', { chamfer: 0.4 });
+          m.box(lx, 12.2, 0, 1.6, 1.6, 4.6, '#331c11', { chamfer: 0.4 });
+        };
+        if (!l) leg(1.4);
+        if (!r) leg(13);
+        // apron (the deep wooden body under the bed)
+        m.box(bx0 + 0.6, 4.4, 3.6, bx1 - bx0 - 1.2, 10, 2.6, wood, { chamfer: 0.2 });
+        // slate bed with felt
+        const fx0 = l ? x0 : x0 + 2;
+        const fx1 = r ? x0 + w : x0 + w - 2;
+        m.box(fx0, 5.4, 6.2, fx1 - fx0, 8, 0.4, felt, { jitter: 0.01, layer: 1 });
+        // cushions (felt-covered, a touch darker) and the wooden rails around them
+        m.box(fx0, 5.4, 6.6, fx1 - fx0, 0.7, 0.6, shade(felt, -0.12), { layer: 1 });
+        m.box(fx0, 12.7, 6.6, fx1 - fx0, 0.7, 0.6, shade(felt, -0.08), { layer: 1 });
+        m.box(bx0, 3.6, 6.2, bx1 - bx0, 1.8, 1.3, woodTop, { bevel: 0.35, bevelH: 0.3, layer: 1 });
+        m.box(bx0, 13.4, 6.2, bx1 - bx0, 1.8, 1.3, woodTop, { bevel: 0.35, bevelH: 0.3, layer: 2 });
+        if (!l) {
+          m.box(fx0, 5.4, 6.6, 0.7, 8, 0.6, shade(felt, -0.1), { layer: 1 });
+          m.box(bx0, 3.6, 6.2, 1.4, 11.6, 1.3, woodTop, { bevel: 0.35, bevelH: 0.3, layer: 2 });
+        }
+        if (!r) {
+          m.box(fx1 - 0.7, 5.4, 6.6, 0.7, 8, 0.6, shade(felt, -0.1), { layer: 1 });
+          m.box(bx1 - 1.4, 3.6, 6.2, 1.4, 11.6, 1.3, woodTop, { bevel: 0.35, bevelH: 0.3, layer: 2 });
+        }
+        m.draw(ctx);
+      });
+      // mother-of-pearl diamonds along the long rails, and the balls (each tile keeps its own)
+      const d = new Mesh(rnd + 5);
+      for (const dx of [4, 8, 12]) {
+        d.box(dx - 0.3, 4.3, 7.52, 0.6, 0.45, 0.05, '#f1ead8', { layer: 3 });
+        d.box(dx - 0.3, 14.1, 7.52, 0.6, 0.45, 0.05, '#f1ead8', { layer: 3 });
+      }
+      const balls: Array<[number, number, string]> =
+        map?.at(x - 1, y) === 'L' ? [[9.5, 9.6, '#f3c93c']] : [[6.2, 8.4, '#f6f4ee'], [10.4, 10.4, '#d8322c']];
+      for (const [bx, by, col] of balls) d.ball(bx, by, 7.25, 0.75, 0.75, 0.7, col, { layer: 3 });
+      d.draw(ctx);
+      break;
+    }
+    case 'C': {
+      // holo-chess table: a round, low table with a chequered ring, and little glowing holo-pieces
+      softShadow(ctx, 8.6, 12.6, 8.4, 3.2, 0.4);
+      const cx = 8;
+      const cy = 9;
+      const top = 4.6;
+      m.cylinder(cx, cy, 0, 2.6, 1.6, 0.6, 8, '#2a2d36', { ry: 0.9 }); // foot
+      m.cylinder(cx, cy, 0.6, 1.2, 1.2, 3.0, 8, '#3a3f4c', { ry: 0.9 }); // pedestal
+      m.cylinder(cx, cy, 3.6, 6.4, 6.6, 1.0, 14, '#4a4f5e', { ry: 0.9, topColor: '#262a33' }); // table top
+      m.draw(ctx);
+      // the board: a ring of alternating squares around a projector disc
+      const b = new Mesh(rnd + 3);
+      const seg = 12;
+      for (let ring = 0; ring < 2; ring++) {
+        const r0 = 2.2 + ring * 1.9;
+        const r1 = r0 + 1.9;
+        for (let i = 0; i < seg; i++) {
+          const a0 = (i / seg) * Math.PI * 2;
+          const a1 = ((i + 1) / seg) * Math.PI * 2;
+          const P = (r: number, a: number): V3 => [cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.9, top + 0.02];
+          const dark = (i + ring) % 2 === 0;
+          b.face([P(r0, a0), P(r1, a0), P(r1, a1), P(r0, a1)], dark ? '#1b2a3a' : '#3c6a86', { emissive: !dark, alpha: dark ? 1 : 0.85, layer: 1 });
+        }
+      }
+      b.cylinder(cx, cy, top, 1.6, 1.6, 0.25, 10, '#5fe0ff', { ry: 0.9, emissive: true, layer: 1 }); // projector
+      // holo-pieces: two sides, cyan and amber, translucent
+      const pieces: Array<[number, number, string, 'cone' | 'box' | 'ball']> = [
+        [0.4, 3.2, '#6ff0ff', 'cone'],
+        [1.3, 5.1, '#6ff0ff', 'box'],
+        [2.2, 3.1, '#6ff0ff', 'ball'],
+        [3.6, 5.0, '#ffb35a', 'cone'],
+        [4.4, 3.2, '#ffb35a', 'box'],
+        [5.3, 5.2, '#ffb35a', 'ball'],
+      ];
+      for (const [a, r, col, kind] of pieces) {
+        const px = cx + Math.cos(a + (rnd % 7) * 0.3) * r;
+        const py = cy + Math.sin(a + (rnd % 7) * 0.3) * r * 0.9;
+        const o = { emissive: true, alpha: 0.8, layer: 2 };
+        if (kind === 'cone') b.cylinder(px, py, top + 0.1, 0.6, 0, 2.2, 5, col, o);
+        else if (kind === 'box') b.box(px - 0.5, py - 0.5, top + 0.1, 1, 1, 1.6, col, o);
+        else b.ball(px, py, top + 0.9, 0.6, 0.6, 0.8, col, o);
+      }
+      b.draw(ctx);
+      halo(ctx, [cx, cy, top + 1], 7, '95,224,255', 0.22);
+      break;
+    }
+    case 'G': {
+      // archive terminal: a console on a pedestal with a big tilted holo-screen (press E: Claude settings)
+      softShadow(ctx, 8.6, 14, 7.2, 2.2, 0.42);
+      m.cylinder(8, 10.5, 0, 3.2, 2.6, 0.8, 8, '#262a33', { ry: 0.8 }); // base
+      m.cylinder(8, 10.5, 0.8, 1.1, 1.0, 5.6, 6, '#3d4250'); // column
+      m.box(3.4, 9.2, 6.2, 9.2, 4.2, 1.2, '#4a5060', { bevel: 0.4, bevelH: 0.3, chamfer: 0.5 }); // desk top
+      m.draw(ctx);
+      const h = new Mesh(rnd + 13);
+      // keyboard strip, softly lit
+      h.box(4.4, 11.2, 7.4, 7.2, 1.6, 0.25, '#1b2a38', { jitter: 0, layer: 1 });
+      h.face([[4.8, 11.5, 7.66], [11.2, 11.5, 7.66], [11.2, 12.6, 7.66], [4.8, 12.6, 7.66]], '#2f6f8a', { emissive: true, layer: 2 });
+      // the holo-screen: translucent, tilted back, with a gear and settings lines on it
+      const sz0 = 8.4;
+      const sz1 = 15.4;
+      h.face([[3.6, 10.4, sz0], [12.4, 10.4, sz0], [12.4, 9.4, sz1], [3.6, 9.4, sz1]], '#5fe0ff', { emissive: true, alpha: 0.32, layer: 2 });
+      const onScreen = (u: number, v: number): V3 => [3.6 + u * 8.8, 10.4 - v * 1.0, sz0 + v * (sz1 - sz0)];
+      const quad = (u0: number, v0: number, u1: number, v1: number, col: string) =>
+        h.face([onScreen(u0, v0), onScreen(u1, v0), onScreen(u1, v1), onScreen(u0, v1)], col, { emissive: true, alpha: 0.9, layer: 3 });
+      // gear: a ring of teeth around a hub
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const cu = 0.24 + Math.cos(a) * 0.1;
+        const cv = 0.58 + Math.sin(a) * 0.16;
+        quad(cu - 0.025, cv - 0.04, cu + 0.025, cv + 0.04, '#e9fbff');
+      }
+      quad(0.19, 0.5, 0.29, 0.66, '#e9fbff');
+      // settings rows: label bars and toggles
+      for (let i = 0; i < 4; i++) {
+        const v = 0.78 - i * 0.17;
+        quad(0.45, v - 0.04, 0.45 + 0.22 + ((rnd >> i) % 3) * 0.05, v + 0.03, '#bff4ff');
+        quad(0.8, v - 0.05, 0.9, v + 0.04, i % 2 ? '#58e07a' : '#4a6a7a');
+      }
+      h.draw(ctx);
+      halo(ctx, [8, 10, 12], 8, '95,224,255', 0.25);
+      break;
+    }
+    case 'Z': {
+      // arcade cabinet: a tall cabinet with a glowing marquee, a tilted screen and a joystick panel
+      softShadow(ctx, 8.6, 15.2, 7.6, 1.5, 0.42);
+      const cab = ['#2b1d4a', '#1d2f4a', '#3a1d2a'][rnd % 3];
+      const glowCol = ['#ff4fd8', '#5fe0ff', '#ffd23a'][rnd % 3];
+      const glowRgb = ['255,79,216', '95,224,255', '255,210,58'][rnd % 3];
+      m.box(2.6, 7.4, 0, 10.8, 6.6, 0.7, '#121018'); // plinth
+      m.box(3, 7.4, 0.7, 10, 6.2, 15.6, cab, { chamfer: 0.6, bevel: 0.5 }); // cabinet
+      // control panel sticking out toward the player
+      m.box(3.2, 13.2, 6.2, 9.6, 2.4, 1.1, sh(cab, 0.12), { bevel: 0.3, bevelH: 0.3, layer: 1 });
+      m.draw(ctx);
+      const f = new Mesh(rnd + 9);
+      // the screen, recessed and tilted back a little
+      f.box(4, 13.55, 8.2, 8, 0.15, 5.2, '#08090f', { jitter: 0, layer: 1 });
+      f.face([[4.6, 13.75, 8.8], [11.4, 13.75, 8.8], [11.4, 13.5, 12.8], [4.6, 13.5, 12.8]], '#10233a', { emissive: true, layer: 2 });
+      // a few blocky "sprites" on the screen
+      for (let i = 0; i < 4; i++) {
+        const sx = 5.4 + ((rnd >> i) % 5) * 1.2;
+        const sz = 9.4 + (i % 2) * 1.6;
+        f.face([[sx, 13.8, sz], [sx + 0.8, 13.8, sz], [sx + 0.8, 13.78, sz + 0.8], [sx, 13.78, sz + 0.8]], i === 0 ? glowCol : ['#7bc950', '#f2d13d', '#e8534a'][i % 3], { emissive: true, layer: 3 });
+      }
+      // marquee
+      f.box(3.2, 13.5, 13.6, 9.6, 0.3, 2.0, glowCol, { emissive: true, layer: 2 });
+      // joystick and buttons on the panel
+      f.cylinder(5.2, 14.4, 7.3, 0.18, 0.18, 1.4, 5, '#2a2d33', { layer: 2 });
+      f.ball(5.2, 14.4, 8.8, 0.45, 0.45, 0.45, '#e8534a', { layer: 3 });
+      for (const [bx, col] of [[8.2, '#f2d13d'], [9.6, '#5fe0ff'], [11, '#7bc950']] as Array<[number, string]>)
+        f.cylinder(bx, 14.4, 7.3, 0.45, 0.45, 0.2, 6, col, { emissive: true, layer: 2 });
+      f.draw(ctx);
+      halo(ctx, [8, 13.8, 11], 6, glowRgb, 0.28);
+      break;
+    }
   }
 }
+
+/** Should the sofa at (x, y) face up the map (its back toward the viewer)? */
+function sofaFacesUp(map: OfficeMap | undefined, x: number, y: number): boolean {
+  if (!map) return false;
+  const wall = (c: string) => c === '#' || c === 'V';
+  if (wall(map.at(x, y + 1))) return true; // a wall behind it (below): face up, away from it
+  if (wall(map.at(x, y - 1))) return false;
+  const room = map.roomAt(x, y);
+  if (!room) return false;
+  const [, y0, , y1] = map.rooms[room].rect;
+  return y > (y0 + y1) / 2; // in the lower half of the room: face up, toward the middle
+}
+
+/** Like lowpoly's shade(), but returns #rrggbb (a colour that can be lit again). */
+const sh = (hex: string, f: number) => (f >= 0 ? mix(hex, '#ffffff', f) : mix(hex, '#000000', -f));

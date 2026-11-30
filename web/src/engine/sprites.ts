@@ -17,12 +17,12 @@ export type Frame = 0 | 1 | 2 | 3 | 4;
 export const ARCHETYPES = ['ahsoka', 'yoda', 'obiwan', 'anakin'] as const;
 /**
  * Every figure type. Sessions use ARCHETYPES and their sub-agents 'astromech'; 'boss' is the Manager (a
- * Darth Vader style lord), 'captain' is you, 'pilot' the guard, and 'sint' / 'piet' (roetveegpiet) the
+ * Darth Vader style lord), 'captain' is you, 'clone' the guard (Captain Rex style), and 'sint' / 'piet' (roetveegpiet) the
  * Sinterklaas visitors. 'droid', 'mystic', 'alien' and 'engineer' are earlier looks, kept available.
  */
 export type Archetype =
   | (typeof ARCHETYPES)[number]
-  | 'astromech' | 'pilot' | 'droid' | 'mystic' | 'alien' | 'engineer' | 'sint' | 'piet' | 'boss' | 'captain';
+  | 'astromech' | 'clone' | 'pilot' | 'droid' | 'mystic' | 'alien' | 'engineer' | 'sint' | 'piet' | 'boss' | 'captain';
 
 /** Session colors, indexed by SessionState.color (server keeps them distinct). */
 export const SESSION_COLORS = [
@@ -37,7 +37,7 @@ const CLOAK = '#7a6248';
 
 /** Clothing and skin of the Jedi session figures (robe = the long brown robe's colour, if they wear one). */
 const JEDI_LOOK: Partial<Record<string, { body: string; pants: string; belt: string; tabard: string; skin?: string; robe?: string }>> = {
-  ahsoka: { body: '#8b3a2e', pants: '#4a3a34', belt: '#6a4a30', tabard: '#a8503e', skin: '#e07a3a' },
+  ahsoka: { body: '#4b1c23', pants: '#3a161c', belt: '#2e1216', tabard: '', skin: '#c95a3e' },
   yoda: { body: '#c9b48a', pants: '#8a6a46', belt: '#7a5a3a', tabard: '#b39d74', skin: '#8fae6a', robe: '#8a6a46' },
   obiwan: { body: '#d8c7a0', pants: '#5a3e26', belt: '#6a4a2c', tabard: '#c4b089', robe: '#6a4a2e' },
   anakin: { body: '#3b2c24', pants: '#2a201c', belt: '#1a1412', tabard: '#4e3a2e' },
@@ -114,16 +114,21 @@ function buildCharacter(look: Look, dir: Dir, drawFrame: Frame): Mesh {
 
   const metal = '#b8c0cc';
   const gold = '#e5b83b';
-  const boots = '#2a2a33';
+  // Captain Rex style clone armour: white plates over a black body glove, markings in `color`
+  const clone = a === 'clone';
+  const ARMOUR = '#eceef1';
+  const boots = clone ? '#d9dce1' : '#2a2a33';
   const jedi = JEDI_LOOK[a];
-  const body = jedi ? jedi.body : a === 'droid' ? metal : a === 'mystic' ? CLOAK : a === 'boss' ? '#121217' : color;
+  const body = jedi ? jedi.body : clone ? ARMOUR : a === 'droid' ? metal : a === 'mystic' ? CLOAK : a === 'boss' ? '#121217' : color;
   const pants = jedi
     ? jedi.pants
-    : a === 'droid' ? sh(metal, -0.35) : a === 'engineer' ? sh(color, -0.35) : a === 'piet' ? '#f2d13d' : a === 'captain' ? '#1d2b4a' : sh(color, -0.45);
+    : clone ? '#e2e5ea' : a === 'droid' ? sh(metal, -0.35) : a === 'engineer' ? sh(color, -0.35) : a === 'piet' ? '#f2d13d' : a === 'captain' ? '#1d2b4a' : sh(color, -0.45);
   const skin = jedi?.skin ?? (a === 'alien' ? ALIEN_SKINS[Math.max(0, SKINS.indexOf(look.skin)) % ALIEN_SKINS.length] : a === 'droid' ? metal : look.skin);
-  const hand = a === 'pilot' ? '#3a3f4c' : a === 'boss' ? '#2e3038' : a === 'droid' ? sh(metal, -0.2) : skin;
+  const hand = clone ? '#1b1c21' : a === 'pilot' ? '#3a3f4c' : a === 'boss' ? '#2e3038' : a === 'droid' ? sh(metal, -0.2) : skin;
   const robed = a === 'mystic' || a === 'sint' || a === 'boss' || !!jedi?.robe;
-  const sleeve = sh(body, -0.08);
+  // Ahsoka's top is sleeveless: bare arms with dark wraps on the forearms (added with the arms)
+  const sleeve = a === 'ahsoka' ? skin : sh(body, -0.08);
+  const wraps = a === 'ahsoka' ? '#3a161c' : null;
 
   const yaw = YAW[dir];
   /**
@@ -211,7 +216,7 @@ function buildCharacter(look: Look, dir: Dir, drawFrame: Frame): Mesh {
   const tf = (z: number) => radiusAt(torso, z) * 0.924 * TRY;
   const belt = jedi
     ? jedi.belt
-    : a === 'engineer' ? '#7a5230' : a === 'captain' ? '#1d2b4a' : a === 'sint' ? '#f4f6fa' : a === 'boss' ? '#8d939d' : a === 'mystic' ? color : sh(color, -0.4);
+    : clone ? '#3a3d45' : a === 'engineer' ? '#7a5230' : a === 'captain' ? '#1d2b4a' : a === 'sint' ? '#f4f6fa' : a === 'boss' ? '#8d939d' : a === 'mystic' ? color : sh(color, -0.4);
   m.lathe(0, 0, torso, 8, body, { ry: TRY, bands: [robed ? body : pants, belt, body, body, sh(body, 0.06)] });
   /** A small plate stuck on the torso front at height z (centre), x offset. */
   const chest = (x: number, z: number, w: number, h: number, c: string, o: { emissive?: boolean; d?: number } = {}) => {
@@ -236,11 +241,13 @@ function buildCharacter(look: Look, dir: Dir, drawFrame: Frame): Mesh {
       m.cylinder(0, 0, -1.7, 0.7, 0.8, 1.9, 6, sleeve);
       m.translate(0, 0, -1.6).rotateY(s * 0.6).rotateX(lifted ? 2.15 : 1.45);
       m.cylinder(0, 0, -1.7, 0.62, 0.72, 1.8, 6, sh(sleeve, 0.04));
+      if (wraps) for (const z of [-1.45, -1.0, -0.55]) m.cylinder(0, 0, z, 0.72, 0.74, 0.22, 6, wraps, { jitter: 0.01 });
       if (cuff) m.cylinder(0, 0, -1.8, 0.72, 0.72, 0.55, 6, hand, { jitter: 0.02 });
       m.ball(0, 0.05, -2.05, 0.72, 0.72, 0.68, hand, { jitter: 0.02 });
     } else {
       m.rotateY(-s * 0.13).rotateX(s < 0 ? -swing * 0.9 : swing * 0.9);
       m.cylinder(0, 0, -2.5, 0.62, 0.8, 2.9, 6, sleeve);
+      if (wraps) for (const z of [-2.2, -1.75, -1.3]) m.cylinder(0, 0, z, 0.72, 0.76, 0.22, 6, wraps, { jitter: 0.01 });
       if (cuff) m.cylinder(0, 0, -2.6, 0.72, 0.72, 0.6, 6, hand, { jitter: 0.02 }); // glove cuff
       m.ball(0, 0.05, -2.85, 0.72, 0.72, 0.68, hand, { jitter: 0.02 });
     }
@@ -249,7 +256,8 @@ function buildCharacter(look: Look, dir: Dir, drawFrame: Frame): Mesh {
 
   // ---- Jedi: crossed tunic flaps and a lightsaber on the belt, glowing in the session colour ----
   if (jedi) {
-    for (const s of [-1, 1]) {
+    if (a === 'ahsoka') chest(0, 6.15, 0.75, 0.8, skin, { d: 0.32 }); // the keyhole in her top
+    for (const s of jedi.tabard ? [-1, 1] : []) {
       m.hexa(
         [[s * 0.1, tf(4.4) - 0.2, 4.3], [s * 1.9, tf(4.4) - 0.2, 4.3], [s * 1.9, tf(4.4) + 0.14, 4.3], [s * 0.1, tf(4.4) + 0.14, 4.3]],
         [[-s * 1.3, tf(6.9) - 0.2, 6.95], [-s * 0.4, tf(6.9) - 0.2, 6.95], [-s * 0.4, tf(6.9) + 0.14, 6.95], [-s * 1.3, tf(6.9) + 0.14, 6.95]],
@@ -268,6 +276,20 @@ function buildCharacter(look: Look, dir: Dir, drawFrame: Frame): Mesh {
 
   // ---- shoulder / chest details ----
   switch (a) {
+    case 'clone': {
+      // chest and belly plates, blue-marked shoulder bells, a utility belt with pouches, and a kama
+      chest(0, 6.0, 3.0, 1.7, sh(ARMOUR, 0.06), { d: 0.35 });
+      chest(0, 4.75, 2.2, 0.8, sh(ARMOUR, -0.04), { d: 0.3 });
+      chest(0, 6.05, 0.5, 1.4, color, { d: 0.4 }); // 501st stripe down the chest plate
+      for (const s of [-1, 1]) {
+        m.box(s * 2.55 - 1.15, -1.0, 6.2, 2.3, 2.0, 1.1, ARMOUR, { bevel: 0.4, chamfer: 0.35 }); // shoulder bells
+        m.box(s * 2.55 - 0.55, 0.95, 6.35, 1.1, 0.14, 0.8, color, { jitter: 0 }); // shoulder marking
+        m.box(s * 1.5 - 0.45, tf(3.9) - 0.25, 3.45, 0.9, 0.6, 0.75, '#2c2e35', { chamfer: 0.15 }); // belt pouches
+      }
+      // the kama: an armoured cloth skirt hanging from the belt around the hips and back
+      m.lathe(0, -0.25, [[2.95, 1.75], [2.75, 2.7], [2.55, 3.65]], 8, '#363b47', { ry: 0.82, bands: [color, '#363b47'], rot: Math.PI / 8 });
+      break;
+    }
     case 'pilot':
       for (const s of [-1, 1]) m.box(s * 1.55 - 0.3, tf(5.4) - 0.2, 4.6, 0.6, 0.35, 2.4, '#3a3d45', { jitter: 0.01 }); // harness straps
       chest(0, 5.5, 3.2, 0.5, '#3a3d45');
@@ -344,7 +366,7 @@ function buildCharacter(look: Look, dir: Dir, drawFrame: Frame): Mesh {
     RZ = 2.45;
     prof = [[0, -1], [0.45, -0.88], [0.78, -0.45], [0.98, 0.1], [1.0, 0.55], [0.62, 0.9], [0, 1]];
   }
-  if (a === 'pilot' || a === 'boss') R = 3.0;
+  if (a === 'pilot' || a === 'boss' || a === 'clone') R = 3.0;
   if (a === 'yoda') {
     // a big, wide head on a small body
     R = 3.6;
@@ -411,6 +433,27 @@ function buildCharacter(look: Look, dir: Dir, drawFrame: Frame): Mesh {
   const at = (x: number, y: number) => ({ layer: headLayer(x, y) });
 
   switch (a) {
+    case 'clone': {
+      // Phase II clone helmet, Captain Rex style: white dome with blue stripes and "jaig eyes", the black
+      // T-visor, a breathing grille and a low crest
+      const blue = color;
+      skull(ARMOUR, [sh(ARMOUR, -0.12), ARMOUR, ARMOUR, ARMOUR, sh(ARMOUR, 0.04), ARMOUR]);
+      m.box(-0.22, -1.9, hz + RZ * 0.62, 0.44, 3.6, 0.42, sh(ARMOUR, -0.05), { bevel: 0.15, layer: HL + 0.12 }); // crest
+      // the helmet's slightly flared lower rim, and the black body-glove seal at the neck
+      m.lathe(0, -0.1, [[R * 1.02, hz - RZ * 0.95], [R * 0.99, hz - RZ * 0.55]], 10, sh(ARMOUR, -0.06), { ry: HRY, layer: HL - 0.05 });
+      m.cylinder(0, 0, hz - RZ - 0.35, 1.35, 1.35, 0.5, 8, '#17181d', { ry: 0.85 });
+      stick(0, 0.02, 2.7, 0.58, '#0d0f13', { d: 0.44 }); // visor: the bar of the T
+      stick(0, -0.42, 0.66, 1.0, '#0d0f13', { d: 0.44 }); // ... and its stem
+      stick(0, -0.82, 1.2, 0.34, '#5a606c', { d: 0.38 }); // breathing grille
+      for (const s of [-1, 1]) {
+        stick(s * 0.62, -0.62, 0.42, 0.42, '#7a808c', { d: 0.34 }); // cheek vents
+        stick(s * 0.36, 0.36, 0.6, 0.24, blue, { d: 0.38, tilt: s * 0.45 }); // jaig eyes over the visor
+        stick(s * 1.25, 0.1, 0.35, 1.4, blue, { d: 0.32 }); // side stripes
+      }
+      stick(0, 0.58, 0.32, 0.6, blue, { d: 0.36 }); // centre stripe up the forehead
+      stick(Math.PI, 0.1, 0.4, 1.4, blue, { d: 0.32 }); // stripe down the back
+      break;
+    }
     case 'pilot': {
       // original flight helmet: gunmetal shell, a band in the session colour, wraparound visor, antenna
       const helm = '#6a6e78';
@@ -560,32 +603,62 @@ function buildCharacter(look: Look, dir: Dir, drawFrame: Frame): Mesh {
       break;
     }
     case 'ahsoka': {
-      // Togruta: orange skin with white facial markings, striped montrals and lekku
-      const white = '#f2f2ee';
-      const blue = '#2f5fc0';
+      // Togruta: red-orange skin with white facial markings, tall montrals and long head-tails in white
+      // with dark slate stripes, and a band of brown beads along the hairline
+      const white = '#ece9ef';
+      const slate = '#4f4a5c';
       skull(skin);
-      eyes(-0.12, '#1d3a6a', 0.55, 0.7, 0.42);
-      mouth(-0.62, '#9a3a2a');
-      stick(0, 0.42, 0.7, 0.55, white, { d: 0.32 }); // forehead mark
+      // pale blue eyes with dark pupils and lashes, dark lips
+      eyes(-0.1, '#e9f1f5', 0.62, 0.55, 0.4);
       for (const s of [-1, 1]) {
-        stick(s * 0.42, 0.18, 0.55, 0.28, white, { d: 0.32, tilt: s * 0.4 }); // brows
-        stick(s * 0.62, -0.45, 0.5, 0.7, white, { d: 0.3 }); // cheek marks
+        stick(s * 0.4, -0.12, 0.32, 0.36, '#6f9fc0', { emissive: true, d: 0.4 }); // iris
+        stick(s * 0.43, -0.02, 0.7, 0.12, '#1a1418', { emissive: true, d: 0.42, tilt: -s * 0.2 }); // lash line
       }
-      stick(0, -0.85, 0.8, 0.35, white, { d: 0.3 }); // chin
-      // montrals: two striped horns curving up from the crown
+      mouth(-0.62, '#5a3238');
+      // forehead: a centre stripe with two diamonds beside it
+      stick(0, 0.42, 0.22, 0.9, white, { d: 0.32 });
+      for (const s of [-1, 1]) stick(s * 0.27, 0.5, 0.36, 0.36, white, { d: 0.32, tilt: 0.78 });
       for (const s of [-1, 1]) {
-        m.push().translate(s * 1.45, -0.3, hz + RZ * 0.55).rotateY(s * 0.3).rotateX(-0.2);
-        m.lathe(0, 0, [[0.85, 0], [0.75, 0.9], [0.68, 1.25], [0.5, 2.0], [0.3, 2.6], [0, 3.0]], 8, white, { bands: [white, blue, white, white, blue], ...at(s * 1.6, -0.3), jitter: 0.02 });
+        stick(s * 0.42, 0.18, 0.78, 0.2, white, { d: 0.32, tilt: s * 0.35 }); // brow arcs
+        stick(s * 0.66, -0.45, 0.42, 0.72, white, { d: 0.3, tilt: -s * 0.25 }); // cheek marks
+      }
+      // the bead band along the hairline
+      for (const ang of [-1.15, -0.75, -0.38, 0, 0.38, 0.75, 1.15]) {
+        const zr = 0.62 - Math.abs(ang) * 0.12;
+        m.push().translate(0, 0, hz + zr * RZ).rotateZ(-ang).translate(0, surf(zr, ang) - 0.05, 0).rotateX(-0.9);
+        m.cylinder(0, 0, 0, 0.38, 0, 0.75, 5, '#8c7563', { layer: headLayer(Math.sin(ang), Math.cos(ang), 0.05), jitter: 0.03 });
         m.pop();
       }
-      // lekku: two head-tails hanging beside the face over the shoulders, one longer down the back
-      const lek = (x: number, y: number, len: number, tip: number) => {
-        m.push().translate(x, y, hz - RZ * 0.3).rotateX(tip);
-        m.lathe(0, 0, [[0.2, -len], [0.45, -len * 0.7], [0.62, -len * 0.45], [0.7, -len * 0.2], [0.75, 0]], 7, white, { bands: [blue, white, blue, white], ...at(x, y), jitter: 0.02 });
+      // the white crown above the beads, where the montrals and head-tails grow from: together they make
+      // the striped "hood" around her face
+      dome(0.5, 0.16, white, [white, slate, white, white]);
+      // montrals: two tall striped horns rising from the crown, leaning outward
+      for (const s of [-1, 1]) {
+        m.push().translate(s * 1.45, -0.25, hz + RZ * 0.45).rotateY(s * 0.28).rotateX(-0.15);
+        m.lathe(0, 0, [[1.15, 0], [1.08, 0.7], [0.95, 1.4], [0.78, 2.1], [0.55, 2.8], [0.3, 3.4], [0, 3.9]], 8, white, {
+          ry: 0.85,
+          bands: [white, slate, white, slate, white, slate],
+          ...at(s * 1.6, -0.3),
+          jitter: 0.02,
+        });
+        m.pop();
+      }
+      // lekku: two long, flat head-tails growing from the sides of the head down over the shoulders to the
+      // chest, and one down the back; they start inside the skull so no cut end shows
+      const lek = (x: number, y: number, z: number, len: number, tip: number, roll: number) => {
+        m.push().translate(x, y, z).rotateY(roll).rotateX(tip);
+        m.lathe(0, 0, [[0.2, -len], [0.55, -len * 0.82], [0.82, -len * 0.64], [1.0, -len * 0.46], [1.1, -len * 0.28], [1.15, -len * 0.1], [1.0, 0.2]], 8, white, {
+          ry: 0.55,
+          bands: [slate, white, slate, white, slate, white],
+          ...at(x, y),
+          jitter: 0.02,
+        });
         m.pop();
       };
-      for (const s of [-1, 1]) lek(s * 2.05, 0.05, 3.8, 0.2);
-      lek(0, -1.7, 4.4, -0.25);
+      for (const s of [-1, 1]) lek(s * 2.35, 0.05, hz + RZ * 0.05, 5.6, 0.12, s * 0.12);
+      lek(0, -1.8, hz + RZ * 0.0, 5.2, -0.2, 0);
+      // a thin gold choker
+      m.cylinder(0, 0, hz - RZ - 0.15, 1.25, 1.25, 0.16, 10, '#d9b24a', { ry: 0.85, emissive: true });
       break;
     }
     case 'yoda': {

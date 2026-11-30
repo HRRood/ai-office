@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { shorten } from '../../../shared/names';
 import type { Report, SessionState } from '../../../shared/types';
 import { SESSION_COLORS } from '../engine/sprites';
+import { Markdown, stripMarkdown } from './Markdown';
 import { clearReadReports, markAllReportsRead, markReportRead, sendPrompt } from '../useOffice';
 
 interface Props {
@@ -103,7 +104,7 @@ export function ReportsDialog({ managerName, reports, sessions, nicknames, onLau
               {open.project} · {ago(open.ts)}
             </span>
           </div>
-          <div className="report-text">{open.text}</div>
+          <Markdown className="report-text" text={open.text} />
           {author ? (
             <>
               <label className="talk-label" htmlFor="report-reply">
@@ -139,7 +140,7 @@ export function ReportsDialog({ managerName, reports, sessions, nicknames, onLau
                 <button className={r.read ? '' : 'unread'} onClick={() => setOpenId(r.id)}>
                   <span className="swatch" style={{ background: colorOf(r) }} />
                   <span className="report-who">{nameOf(r)}</span>
-                  <span className="report-snippet">{r.text.replace(/\s+/g, ' ').slice(0, 90)}</span>
+                  <span className="report-snippet">{stripMarkdown(r.text).slice(0, 90)}</span>
                   <span className="report-when">{ago(r.ts)}</span>
                 </button>
               </li>

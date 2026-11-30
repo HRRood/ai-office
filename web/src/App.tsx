@@ -6,6 +6,8 @@ import { OfficeCanvas, type OfficeApi } from './components/OfficeCanvas';
 import { LaunchDialog } from './components/LaunchDialog';
 import { PromptDialog } from './components/PromptDialog';
 import { ReportsDialog } from './components/ReportsDialog';
+import { SettingsDialog } from './components/SettingsDialog';
+import { BilliardsDialog } from './components/BilliardsDialog';
 import { QuestionsDialog } from './components/QuestionsDialog';
 import { ManagerDialog } from './components/ManagerDialog';
 import { SidePanel } from './components/SidePanel';
@@ -13,6 +15,23 @@ import type { CameraState, Pick, Selection } from './engine/renderer';
 import { useOffice } from './useOffice';
 import { useNicknames } from './nicknames';
 import { HOLIDAY_INFO, currentHoliday } from './engine/holidays';
+import { LAYOUTS, readLayout, writeLayout, type LayoutId } from './engine/map';
+
+/** Pick which ship the office is laid out in; remembered per browser. */
+function LayoutPicker({ value, onChange }: { value: LayoutId; onChange: (id: LayoutId) => void }) {
+  return (
+    <label className="layout-pick" title="Office layout">
+      <span>Layout</span>
+      <select value={value} onChange={(e) => onChange(e.target.value as LayoutId)}>
+        {(Object.keys(LAYOUTS) as LayoutId[]).map((id) => (
+          <option key={id} value={id}>
+            {LAYOUTS[id].label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
 
 function ShiftClock() {
   const [now, setNow] = useState(new Date());
@@ -93,6 +112,16 @@ export function App() {
   const { connected, conn, sessions, log, reports, questions, cost } = useOffice();
   /** The Manager's reports inbox is open. */
   const [readingReports, setReadingReports] = useState(false);
+  /** The Archive's settings terminal is open. */
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Which ship the office is laid out in. */
+  const [layout, setLayout] = useState<LayoutId>(readLayout);
+  const changeLayout = (id: LayoutId) => {
+    writeLayout(id);
+    setLayout(id);
+  };
+  /** The lounge's billiards table is open. */
+  const [billiards, setBilliards] = useState(false);
   const unreadReports = reports.filter((r) => !r.read).length;
   /** Claude's questions are open at the Manager's desk. */
   const [answering, setAnswering] = useState(false);
@@ -203,12 +232,26 @@ export function App() {
         >
           📄 Reports{unreadReports ? ` (${unreadReports})` : ''}
         </button>
+        <button
+          className="reports-btn"
+          title="The Archive: your Claude Code settings (user and per project)"
+          onClick={() => {
+            setTalkTo(null);
+            setReadingReports(false);
+            setSettingsOpen((v) => !v);
+          }}
+        >
+          🗄️ Settings
+        </button>
+        <LayoutPicker value={layout} onChange={changeLayout} />
         {cost && <CostCounter cost={cost} />}
         <HolidayBadge api={api} />
         <ShiftClock />
       </header>
       <main>
         <OfficeCanvas
+          key={layout}
+          layout={layout}
           sessions={sessions}
           ready={connected}
           selection={selection}
@@ -233,7 +276,21 @@ export function App() {
             setTalkTo(id);
             selectPerson(id);
           }}
+          onArchive={() => {
+            setTalkTo(null);
+            setReadingReports(false);
+            setBilliards(false);
+            setSettingsOpen(true);
+          }}
+          onBilliards={() => {
+            setTalkTo(null);
+            setReadingReports(false);
+            setSettingsOpen(false);
+            setBilliards(true);
+          }}
         />
+        {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+        {billiards && <BilliardsDialog onClose={() => setBilliards(false)} />}
         {desk && !launching && !answering && !readingReports && (
           <ManagerDialog
             managerName={nicknames['npc:boss'] ?? 'The Manager'}
