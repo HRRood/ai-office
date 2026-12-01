@@ -11,6 +11,7 @@
     "uninstall-hooks": "node scripts/uninstall-hooks.mjs",
     "simulate": "node scripts/simulate.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
+    "check:maps": "tsx scripts/check-maps.ts",
     "dev:server": "tsx watch server/index.ts",
     "dev:web": "vite",
     "build": "vite build"
@@ -20,6 +21,7 @@
   },
   "dependencies": {
     "express": "^5.3.0",
+    "pixi.js": "8.23.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "ws": "^8.23.0"

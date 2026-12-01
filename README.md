@@ -153,6 +153,54 @@ Press **E** next to the Manager (or click the button), pick the options or type 
 - It's a separate hook (`hooks/office-question.js`, `PreToolUse` for `AskUserQuestion`). Run
   `npm run install-hooks` again to add it, and set `OFFICE_QUESTIONS=0` to turn it off.
 
+## Approving permission requests on the bridge
+
+When Claude Code would ask you to allow a tool (a Bash command, a file edit, a web fetch…), the worker
+goes to the Manager's desk, his name tag shows 🔐, and a **🔐 Approvals** button appears in the header.
+Press **E** next to the Manager (or click the button) to see the tool and the exact command or file,
+then choose:
+
+- **Allow** (⌘↵): this one time.
+- **Always allow**: also adds the rule Claude Code suggests (shown in the dialog), like choosing
+  "don't ask again" in the terminal.
+- **Deny**: optionally with a reason. Claude sees the reason and adjusts.
+- **Answer in terminal**: hands the request back so the normal terminal prompt shows.
+
+Details:
+
+- Like questions, this only happens while the office page is open. Otherwise you get the normal prompt.
+- If nobody decides within 5 minutes (`OFFICE_PERMISSION_WAIT_S`), the request goes back to the terminal.
+- Decisions need the page's access token and a localhost origin, like the settings terminal, so other
+  websites can't approve anything.
+- `AskUserQuestion` is left to the question hook.
+- It's a separate hook (`hooks/office-permission.js`, `PermissionRequest`). Run `npm run install-hooks`
+  again to add it, and set `OFFICE_PERMISSIONS=0` to turn it off.
+
+## Command screens
+
+The **🛰 Command** button, or **E** at any console on the bridge, opens the ship's command screens. They
+show:
+
+- **Needs you**: permission requests, questions, waiting sessions and unread reports. Click a card to
+  handle it.
+- **Working**: who is busy, where, and on what.
+- **Done / resting**: who is done or resting, plus the latest reports.
+- **Today's spend**: the cost per model.
+- **Plan usage limits**: the 5-hour and 7-day limits with their reset times.
+- **Per session**: each session's context window and cost.
+
+The usage limits and context data only exist in Claude Code's statusline input, so they need the
+statusline bridge:
+
+```bash
+npm run install-hooks -- --statusline
+```
+
+This wraps your current statusline command (saved in `~/.claude/claude-office.statusline.json`). Your
+statusline still prints exactly what it did; without one you get a short `🛰 model · ctx · $ · 5h · 7d`
+line. `npm run uninstall-hooks` puts your own statusline back. The limits show for Pro/Max plans once a
+session has received its first response.
+
 ## Starting new sessions from the Manager
 
 Walk up to the Manager (you can talk to him across his desk), press **E**, pick a project, and type
@@ -218,13 +266,18 @@ Each entry looks like this:
 { "hooks": [{ "type": "command", "command": "node", "args": ["/abs/path/hooks/office-hook.js"], "async": true, "timeout": 5 }] }
 ```
 
-Plus one extra `Stop` entry for the mailbox: `{ "args": ["…/hooks/office-mailbox.js"], "asyncRewake": true, "timeout": 3600 }`.
+There are also these extra entries:
+
+- A `Stop` entry for the mailbox: `{ "args": ["…/hooks/office-mailbox.js"], "asyncRewake": true, "timeout": 3600 }`.
+- A `PreToolUse` entry for `AskUserQuestion` (`office-question.js`).
+- A synchronous `PermissionRequest` entry (`office-permission.js`, timeout 600).
 
 Events: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
 `PermissionRequest`, `Notification`, `SubagentStart`, `SubagentStop`, `Stop`, `StopFailure`, `SessionEnd`.
 
 `npm run uninstall-hooks` makes a backup, then removes every handler whose command or args reference
-`office-hook.js` or `office-mailbox.js`, and drops event arrays left empty. Everything else stays as
+`office-hook.js`, `office-mailbox.js`, `office-question.js` or `office-permission.js` (and the
+statusline bridge, if installed), and drops event arrays left empty. Everything else stays as
 it was.
 
 **If you move this folder**, run `npm run install-hooks` again (the hook path is absolute).
@@ -402,33 +455,99 @@ The server restarts by itself under `npm run dev`. Reload the page after that.
 | `J` | jukebox | `Q` | beer taps |
 | `S` | server rack | `M` | cargo crates |
 | `C` | holo-chess table | `Z` | arcade cabinet |
-| `G` | archive terminal (press E: Claude settings) | | |
+| `G` | archive terminal (press E: Claude settings) | `Y` | TIE fighter (parked in a hangar) |
+| `%` | solid hull plating (armour between rooms and the hull edge) | | |
 | ` ` (space) | open space outside the hull: nothing is drawn, so the ship's outline shows | | |
 
-The default layout is the Millennium Falcon seen from above, nose to the right: the rooms form the
-round saucer (Manager's Office at the rear with the boarding ramp, Open Office as the main hold), the
-Sleeping Quarters and Meeting Room sit in the two mandibles, and a tube from the Mailroom (the cargo
-hold) leads to the cockpit pod on the starboard side.
+Both ships are seen from above, nose to the right, and are built as real decks: rooms off corridors
+(the metal grating between rooms), with the shared rooms on the main deck and the work rooms on each
+project's own deck (see **A deck per project** below). Each ship has its own look (`theme`): Imperial
+greys and black on the Star Destroyer, worn tan plating on the Falcon.
 
-A second layout, the Star Destroyer (`web/src/map.star-destroyer.json`), is a stepped wedge seen from
-above, nose to the right: the engine block at the stern (Lounge, Manager's Office with the hangar
-airlock, Research), the main decks narrowing towards the nose, and the Sleeping Quarters at the tip.
+The default layout, the **Millennium Falcon** (`web/src/map.json`): the round saucer with the ring
+corridor around the **Main Hold** (the lounge: dejarik table, sofa, galley, billiards), **Crew
+Quarters**, **Engineering** at the stern (the archive, with the nav-computer terminal), the **Cargo
+Hold** in the port mandible (the crew commons, where a project without its own deck works), and the
+**Cockpit** pod on the starboard side, down a tube from the ring: the Manager sits at the pilot's
+console. The boarding ramp opens off the ring; the ladder well's turbolift leads down to the project
+decks (cargo modules). Smuggling compartments sit behind a secret panel.
+
+The **Star Destroyer** (`web/src/map.star-destroyer.json`) is modelled on the Imperial I-class.
+
+**Outside:** the dagger-shaped hull with a flat stern, about 1.8 times as long as it is wide, armoured
+out to the brim. The bridge tower stands at the stern on a stepped superstructure, with the wide
+hammerhead bridge on top and the two shield-generator domes at its ends. Three main and four auxiliary
+thrusters glow at the stern.
+
+**Main Deck, stern to bow:**
+
+- At the flat stern: **Engine Control** and the **Hyperdrive**, either side of the **Main Reactor**.
+- Under the tower: the **Turbolift Core** with the hub lift, between the **Cantina** (lounge) and the
+  **Crew Commons**.
+- Further forward: the **Mess Hall** and the **Crew Quarters**.
+- Midship on the keel: the **Main Hangar**, its mouth a hole in the deck open to space, with the
+  shuttle airlock (where new sessions come aboard) and rows of parked TIE fighters.
+- Then the **Forward Hangar**, and the **Nav Computer** (the archive) in the tip.
+
+**Command Deck:** the top of the tower, laid out like an Imperial-class bridge.
+
+- A raised command walkway runs between two sunken crew pits of six consoles each, to the Manager's
+  station at the forward viewports. Press E at any pit console for the command screens.
+- The tower's neck holds the turbolift lobby with the security station, the Conference Room, the
+  Holo-Comm chamber and the captain's Ready Room.
+
+The layout follows published canon facts where there are any; no official full deck plans exist.
+
+**Imperial furniture and decorations:** the Star Destroyer has its own set (`web/src/engine/imperial.ts`),
+modelled on the films and shows:
+
+- crew-pit stations with raked button decks and upright vector screens
+- black computer banks with rows of lamps
+- data-vault racks with red slot lights
+- glossy black conference tables
+- holotables with a blue hologram (a Star Destroyer or a planet)
+- the commander's console at the head of the walkway
+- stacked barracks bunks, Imperial cargo crates and cylinders
+- orange-and-green tactical displays
+- grey dispensers, ration cabinets and benches
+- a data terminal with a scomp-link socket
+- TIE fighters
+
+The holiday decorations turn Imperial as well (Empire Day style): red, black and grey pennants with a
+white disc and crest, red and white lights, stepped black trees with red baubles and a crest on top,
+cargo-crate gifts, and polished officer's boots for the Sinterklaas shoes. The cantina keeps its
+jukebox, arcade and billiards. The Falcon keeps its own look.
+
+Everyone rides the turbolifts: new sessions
+on their way to the Manager, the guard on his rounds, and you (walk onto the glowing pad).
+
 Switch between layouts with **Layout** in the header; the choice is remembered per browser. To add
 your own, create another map file in the same format and register it in `LAYOUTS` in
-`web/src/engine/map.ts`.
+`web/src/engine/map.ts`, and check it with `npm run check:maps` (every room reachable from the entrance
+through doors and lifts, a seat for the Manager, lift pads linked, and so on).
 
-The Star Destroyer has two decks. The **Command Deck** is the bridge, where the Manager always sits;
-the airlock opens into the **Hangar Bay** on the Main Deck, which has a turbolift up to the bridge.
-Everyone rides the lift: new sessions on their way to the Manager, the guard on his rounds, and you
-(walk onto the glowing pad).
-
-The ship is one 3D model. The **Full ship** outside view (where it starts, also ⤢) shows every deck in
-place: the bridge stands on its tower above the stern. Inside, you see one deck: the **Main Deck /
+The ship is one 3D model, and the **Full ship** outside view (where it starts, also ⤢) shows it whole,
+collapsed, as one compact ship: the bridge on its tower above the stern, the main deck as the hull, and
+the project decks as the levels right under it, centred under the hull. A column of name plates down
+the left, top deck first, one per deck with how many are aboard, points at each level. Point at a
+plate (or a deck) and the ship opens at that floor: the decks above lift off and dim, so you look down
+into it. Click it and the floor opens all the way: the decks above fly away and you go inside. Out there
+only name tags show (and the bubble of anyone waiting for you). Inside, you see one deck: the **Main Deck /
 Command Deck** buttons (top left), **R / PageUp** and **F / PageDown**, following someone, or clicking
 a room take you there; zooming never changes the deck. Changing decks plays a short lift sequence: the
 camera dollies out and back in, the deck you leave drops away (the Main Deck sinks, the bridge flies
 up), the one you go to swoops into place while a holographic scan line builds it up row by row, and
 light streaks rush past. The camera rides the lift with whoever it follows.
+
+**A deck per project.** When sessions of a project come aboard, the project gets its own deck (up to
+four on either ship), named after it and hanging below the main deck in the ship model. Its workers do
+all their work there: Dev Room, Library, Server Room, Research, Briefing/Planning, Meeting, Comms
+(MCP tools) and an ops floor (any other tool), around a turbolift lobby and a corridor. The main deck
+keeps only the shared rooms (the Manager, lounge, quarters, archive, commons). The hub turbolift (the
+Hangar Bay's on the Star Destroyer, the ladder well's on the Falcon) goes to every deck: step on it and
+pick one (or press its number). A deck is freed once its project has nobody aboard. The decks come from
+each map's `projectDecks` template; rooms a map's main deck doesn't have stand in with its
+`fallbackRoom` (the crew commons).
 
 Decks in a map file: the decks sit side by side in the one `tiles` grid, each a range of columns, and
 turbolift tiles `U` (add `U` to `walkable`) are linked in pairs:
@@ -437,7 +556,11 @@ turbolift tiles `U` (add `U` to `walkable`) are linked in pairs:
 // stack [dx, dy, z]: the deck's place in the 3D model, shifted dx, dy tiles and raised z art units (16 = a tile)
 "decks": [{ "id": "main", "label": "Main Deck", "x0": 0, "x1": 53 }, { "id": "command", "label": "Command Deck", "x0": 55, "x1": 72, "stack": [-49, 0, 40] }],
 "lifts": [[10, 18, 58, 16]],                                 // [ax, ay, bx, by]: two U tiles on different decks
-"areas": [{ "label": "Hangar Bay", "rect": [1, 10, 12, 20] }] // labelled floor that isn't a room
+"areas": [{ "label": "Hangar Bay", "rect": [1, 10, 12, 20] }], // labelled floor that isn't a room
+                                                              // (add "floor": "meeting" for a room's floor instead of grating)
+"pits": [[80, 6, 91, 12]]                                     // sunken floor (crew pits), inclusive tiles
+// a deck can also carry, for the outside view: "tower": [x0, y0, x1, y1] (the footprint its stepped
+// superstructure is built up from), "domes": [[x, y, r]] (on its roof), "engines": [[row, r]] (glowing at its stern)
 ```
 
 Rules:
@@ -464,6 +587,22 @@ OFFICE_PORT=4400 VITE_OFFICE_PORT=4400 npm run dev
 The hook runs inside Claude Code, so it reads `OFFICE_PORT` from Claude Code's environment. Export
 it in your shell profile if you change it.
 
+## Rendering
+
+The ship and everyone on it are drawn with **PixiJS (WebGL)**; name tags, room signs, highlights and
+the snow are drawn with Canvas 2D on a layer on top. The renderer (`web/src/engine/renderer.ts`) is
+immediate-mode: every frame it issues Canvas 2D-style calls back to front, and
+`web/src/engine/pixiCtx.ts` turns them into a Pixi display list (pooled sprites, shapes and texts). All
+the art (floors and furniture per deck, characters, doors, decorations, glows) is baked into images
+once, so a frame is mostly textured quads, which WebGL draws in a few milliseconds where Canvas 2D needed
+6-10 ms just for the baked floor and furniture through the isometric camera. It runs at the screen's
+refresh rate (120 Hz on ProMotion displays).
+
+Add `?gl=0` to the URL to draw everything with Canvas 2D instead (for comparing, or if WebGL misbehaves;
+it is also the automatic fallback when WebGL can't start). The Canvas 2D path is capped at 60 fps.
+
+In development, frames over 50 ms are logged in the console as `[office] long frame …ms`.
+
 ## Project layout
 
 ```
@@ -480,6 +619,7 @@ office.projects.example.json template for your (git-ignored) office.projects.jso
 web/src/map.json             office layout (Millennium Falcon, the default)
 web/src/map.star-destroyer.json  Star Destroyer layout
 web/src/engine/              map, A* pathfinding, tile + sprite art, holidays, canvas renderer
+web/src/engine/pixiCtx.ts    Canvas 2D-style adapter that draws the world with PixiJS (WebGL)
 web/src/components/          canvas, side panel, talk + launch dialogs
 ideas.md                     feature ideas checklist (built + backlog)
 ```

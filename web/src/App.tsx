@@ -10,6 +10,8 @@ const ReportsDialog = lazy(() => import('./components/ReportsDialog').then((m) =
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })));
 const BilliardsDialog = lazy(() => import('./components/BilliardsDialog').then((m) => ({ default: m.BilliardsDialog })));
 import { QuestionsDialog } from './components/QuestionsDialog';
+import { PermissionsDialog } from './components/PermissionsDialog';
+import { CommandCenterDialog } from './components/CommandCenterDialog';
 import { ManagerDialog } from './components/ManagerDialog';
 import { SidePanel } from './components/SidePanel';
 import type { CameraState, Pick, Selection } from './engine/renderer';
@@ -110,7 +112,14 @@ function CostCounter({ cost }: { cost: CostSummary }) {
 const NONE: Selection = { sessionId: null, workerId: null, roomId: null };
 
 export function App() {
-  const { connected, conn, sessions, log, reports, questions, cost } = useOffice();
+  const { connected, conn, sessions, log, reports, questions, permissions, cost, usage } = useOffice();
+  /** Permission requests are open at the Manager's desk. */
+  const [approving, setApproving] = useState(false);
+  useEffect(() => {
+    if (!permissions.length) setApproving(false);
+  }, [permissions.length]);
+  /** The bridge's command screens are open. */
+  const [commandOpen, setCommandOpen] = useState(false);
   /** The Manager's reports inbox is open. */
   const [readingReports, setReadingReports] = useState(false);
   /** The Archive's settings terminal is open. */
@@ -227,6 +236,21 @@ export function App() {
           {conn === 'live' ? 'live' : conn === 'offline' ? 'server offline — is npm run dev running?' : 'connecting…'}
         </span>
         <span className="spacer" />
+        {permissions.length > 0 && (
+          <button
+            className="reports-btn approval"
+            title="Claude is waiting for your OK at the Manager's desk"
+            onClick={() => {
+              setTalkTo(null);
+              setLaunching(false);
+              setReadingReports(false);
+              setAnswering(false);
+              setApproving((v) => !v);
+            }}
+          >
+            🔐 Approvals ({permissions.length})
+          </button>
+        )}
         {questions.length > 0 && (
           <button
             className="reports-btn question"
@@ -264,6 +288,18 @@ export function App() {
         >
           🗄️ Settings
         </button>
+        <button
+          className="reports-btn"
+          title="The bridge's command screens: every session at a glance, spend and usage limits (or press E at a bridge console)"
+          onClick={() => {
+            setTalkTo(null);
+            setSettingsOpen(false);
+            setReadingReports(false);
+            setCommandOpen((v) => !v);
+          }}
+        >
+          🛰 Command
+        </button>
         <LayoutPicker value={layout} onChange={changeLayout} />
         {cost && <CostCounter cost={cost} />}
         <HolidayBadge api={api} />
@@ -285,9 +321,10 @@ export function App() {
           openQuestions={questions.length}
           onManager={() => {
             setTalkTo(null);
-            // Questions waiting on you go first. With reports or sleepers around he opens his desk;
-            // otherwise he takes a new assignment.
-            if (questions.length) setAnswering(true);
+            // Permission requests and questions waiting on you go first. With reports or sleepers around
+            // he opens his desk; otherwise he takes a new assignment.
+            if (permissions.length) setApproving(true);
+            else if (questions.length) setAnswering(true);
             else if (reports.length || sessions.some((s) => s.asleep)) setDesk({ wakeId: null });
             else setLaunching(true);
           }}
@@ -309,7 +346,52 @@ export function App() {
             setSettingsOpen(false);
             setBilliards(true);
           }}
+          onConsole={() => {
+            setTalkTo(null);
+            setSettingsOpen(false);
+            setReadingReports(false);
+            setCommandOpen(true);
+          }}
+          openApprovals={permissions.length}
         />
+        {commandOpen && (
+          <CommandCenterDialog
+            sessions={sessions}
+            questions={questions}
+            permissions={permissions}
+            reports={reports}
+            cost={cost}
+            usage={usage}
+            nicknames={nicknames}
+            onFocus={(id) => {
+              setCommandOpen(false);
+              selectPerson(id);
+              api.current?.focusWorker(id);
+            }}
+            onOpenPermissions={() => {
+              setCommandOpen(false);
+              setApproving(true);
+            }}
+            onOpenQuestions={() => {
+              setCommandOpen(false);
+              setAnswering(true);
+            }}
+            onOpenReports={() => {
+              setCommandOpen(false);
+              setReadingReports(true);
+            }}
+            onClose={() => setCommandOpen(false)}
+          />
+        )}
+        {approving && !launching && (
+          <PermissionsDialog
+            managerName={nicknames['npc:boss'] ?? 'The Manager'}
+            permissions={permissions}
+            sessions={sessions}
+            nicknames={nicknames}
+            onClose={() => setApproving(false)}
+          />
+        )}
         <Suspense fallback={null}>
           {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
           {billiards && <BilliardsDialog onClose={() => setBilliards(false)} />}
@@ -338,7 +420,7 @@ export function App() {
             onClose={() => setDesk(null)}
           />
         )}
-        {answering && !launching && (
+        {answering && !launching && !approving && (
           <QuestionsDialog
             managerName={nicknames['npc:boss'] ?? 'The Manager'}
             questions={questions}

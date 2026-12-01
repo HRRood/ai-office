@@ -5,15 +5,20 @@ import {
   EVENTS,
   HOOK_SCRIPT,
   MAILBOX_SCRIPT,
+  PERMISSION_SCRIPT,
   QUESTION_SCRIPT,
   SETTINGS_PATH,
   backupSettings,
+  installStatusline,
   readSettings,
   stripOurHooks,
   writeSettings,
 } from './hooks-lib.mjs';
 
-if (!fs.existsSync(HOOK_SCRIPT) || !fs.existsSync(MAILBOX_SCRIPT) || !fs.existsSync(QUESTION_SCRIPT)) {
+/** `--statusline`: also put in the statusline bridge (usage and plan limits for the bridge's command screens). */
+const withStatusline = process.argv.includes('--statusline');
+
+if (![HOOK_SCRIPT, MAILBOX_SCRIPT, QUESTION_SCRIPT, PERMISSION_SCRIPT].every((f) => fs.existsSync(f))) {
   console.error(`✖ Hook script not found at ${HOOK_SCRIPT}`);
   process.exit(1);
 }
@@ -74,9 +79,28 @@ settings.hooks.PreToolUse.push({
   ],
 });
 
+// Permissions: hand permission requests to the office so you can allow or deny them at the Manager.
+// Synchronous (it has to return the decision), but it exits at once unless the office page is open.
+settings.hooks.PermissionRequest ??= [];
+settings.hooks.PermissionRequest.push({
+  hooks: [
+    {
+      type: 'command',
+      command: nodeCmd,
+      args: [PERMISSION_SCRIPT],
+      timeout: 600,
+    },
+  ],
+});
+
+const statusNote = withStatusline ? installStatusline(settings, nodeCmd) : null;
+
 writeSettings(settings);
 
 console.log(`✔ Claude Office hooks installed in ${SETTINGS_PATH}`);
+console.log(`  permissions (PermissionRequest): ${nodeCmd} ${PERMISSION_SCRIPT}`);
+if (statusNote) console.log(`  ${statusNote}`);
+else console.log('  (add --statusline to also show plan usage limits on the bridge)');
 console.log(`  events: ${EVENTS.join(', ')}`);
 console.log(`  hook:   ${nodeCmd} ${HOOK_SCRIPT}`);
 console.log(`  mailbox (Stop, asyncRewake): ${nodeCmd} ${MAILBOX_SCRIPT}`);

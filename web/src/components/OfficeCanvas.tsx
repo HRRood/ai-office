@@ -38,18 +38,25 @@ interface Props {
   onArchive: () => void;
   /** You pressed E at the billiards table in the lounge. */
   onBilliards: () => void;
+  /** You pressed E at a console on the bridge (the command screens). */
+  onConsole: () => void;
+  /** Permission requests waiting at the Manager's desk. */
+  openApprovals: number;
   /** Which ship the office is laid out in. Read once on mount: give the component a `key` to switch. */
   layout: LayoutId;
 }
 
 const DRAG_THRESHOLD = 5; // px before a press becomes a pan
 
-export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCamera, workerName, onTalk, nicknames, onManager, unreadReports, openQuestions, onArchive, onBilliards, layout }: Props) {
+export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCamera, workerName, onTalk, nicknames, onManager, unreadReports, openQuestions, onArchive, onBilliards, onConsole, openApprovals, layout }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<OfficeRenderer | null>(null);
   const [camera, setCamera] = useState<CameraState>({ zoom: 1, following: null, deck: 0, full: false });
   const [away, setAway] = useState(false);
+  /** The turbolift's deck choice, while you stand on a hub pad. */
+  const [lift, setLift] = useState<Array<{ deck: number; label: string }> | null>(null);
+  const liftRef = useRef<typeof lift>(null);
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
   const onCameraRef = useRef(onCamera);
@@ -62,10 +69,14 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
   onArchiveRef.current = onArchive;
   const onBilliardsRef = useRef(onBilliards);
   onBilliardsRef.current = onBilliards;
+  const onConsoleRef = useRef(onConsole);
+  onConsoleRef.current = onConsole;
 
   useEffect(() => {
     const canvas = canvasRef.current!;
-    const renderer = new OfficeRenderer(canvas, layout);
+    // the ship is drawn with WebGL (PixiJS) on a world canvas the renderer puts under `canvas` (tags, labels)
+    // (?gl=0 in the URL: Canvas 2D only, to compare or when WebGL misbehaves)
+    const renderer = new OfficeRenderer(canvas, layout, new URLSearchParams(location.search).get('gl') !== '0');
     rendererRef.current = renderer;
     if (import.meta.env.DEV) (window as unknown as { __office: OfficeRenderer }).__office = renderer; // debugging aid
     // Dev only: report stutters (frames over 50 ms) in the console, with what the main thread spent them on.
@@ -84,6 +95,11 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
     renderer.onManager = () => onManagerRef.current();
     renderer.onArchive = () => onArchiveRef.current();
     renderer.onBilliards = () => onBilliardsRef.current();
+    renderer.onConsole = () => onConsoleRef.current();
+    renderer.onLiftChoice = (options) => {
+      liftRef.current = options;
+      setLift(options);
+    };
     renderer.onPlayerAway = setAway;
     setAway(renderer.isPlayerAway);
     renderer.onCameraChange = (c) => {
@@ -124,10 +140,12 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
     const move = (e: PointerEvent) => {
       const prev = pointers.get(e.pointerId);
       if (!prev) {
-        // hovering
+        // hovering (outside, a deck lights up its name plate: click to go in)
         const p = renderer.pick(e.clientX, e.clientY);
+        const deck = p?.kind === 'worker' ? null : renderer.pickDeck(e.clientX, e.clientY);
         renderer.setHover(p);
-        canvas.style.cursor = p ? 'pointer' : 'grab';
+        renderer.setHoverDeck(deck);
+        canvas.style.cursor = p || deck !== null ? 'pointer' : 'grab';
         return;
       }
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -150,8 +168,17 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
       if (pointers.size === 0 && press) {
         if (!press.dragged) {
           const p = renderer.pick(e.clientX, e.clientY);
-          if (p?.kind === 'worker') renderer.poke(p.workerId);
-          onPickRef.current(p);
+          // Outside: clicking a deck (its name plate, or anywhere on it but a person) goes inside; a room
+          // there goes in and frames that room.
+          const deck = renderer.isFullView && p?.kind !== 'worker' ? renderer.pickDeck(e.clientX, e.clientY) : null;
+          if (deck !== null && p?.kind === 'room') {
+            onPickRef.current(p);
+            renderer.focusRoom(p.roomId);
+          } else if (deck !== null) renderer.setDeck(deck);
+          else {
+            if (p?.kind === 'worker') renderer.poke(p.workerId);
+            onPickRef.current(p);
+          }
         }
         press = null;
         canvas.style.cursor = 'grab';
@@ -173,6 +200,21 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
       e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.metaKey || e.ctrlKey || e.altKey;
     const key = (e: KeyboardEvent) => {
       if (typing(e)) return;
+      // on a turbolift hub pad: 1-9 picks a deck, Escape cancels
+      const choice = liftRef.current;
+      if (choice) {
+        const n = Number(e.key);
+        if (Number.isInteger(n) && n >= 1 && n <= choice.length) {
+          renderer.rideLift(choice[n - 1].deck);
+          e.preventDefault();
+          return;
+        }
+        if (e.key === 'Escape') {
+          renderer.closeLiftChoice();
+          e.preventDefault();
+          return;
+        }
+      }
       // you: arrow keys / WASD walk, E / Enter talks to whoever is next to you
       if (renderer.keyDown(e.key)) {
         e.preventDefault();
@@ -254,6 +296,9 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
   useEffect(() => {
     rendererRef.current?.setOpenQuestions(openQuestions);
   }, [openQuestions]);
+  useEffect(() => {
+    rendererRef.current?.setOpenApprovals(openApprovals);
+  }, [openApprovals]);
 
   useEffect(() => {
     rendererRef.current?.setSelection(selection);
@@ -291,17 +336,28 @@ export function OfficeCanvas({ sessions, ready, selection, onPick, apiRef, onCam
           >
             Full ship
           </button>
-          {r.decks.map((d, i) => (
+          {r.decks.map((d) => (
             <button
               key={d.id}
-              className={!camera.full && camera.deck === i ? 'on' : ''}
-              aria-pressed={!camera.full && camera.deck === i}
-              onClick={() => r.setDeck(i)}
+              className={!camera.full && camera.deck === d.index ? 'on' : ''}
+              aria-pressed={!camera.full && camera.deck === d.index}
+              onClick={() => r.setDeck(d.index)}
               title={`Look at the ${d.label} (R / F: deck up / down; walk onto a turbolift pad to go there yourself)`}
             >
               {d.label}
             </button>
           ))}
+        </div>
+      )}
+      {lift && (
+        <div className="lift-choice" role="dialog" aria-label="Turbolift">
+          <div className="lift-title">🛗 Turbolift: where to?</div>
+          {lift.map((o, i) => (
+            <button key={o.deck} onClick={() => r?.rideLift(o.deck)}>
+              <kbd>{i + 1}</kbd> {o.label}
+            </button>
+          ))}
+          <div className="lift-hint">Press a number, or step off the pad</div>
         </div>
       )}
       {away && (

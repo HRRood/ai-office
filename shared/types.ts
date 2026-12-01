@@ -47,6 +47,36 @@ export interface PendingQuestion {
   questions: AskedQuestion[];
 }
 
+/** A permission Claude Code would ask you for, waiting for your decision at the Manager's desk. */
+export interface PendingPermission {
+  id: string;
+  sessionId: string;
+  /** Session name when it asked. */
+  name: string;
+  project: string;
+  /** Asked for by a helper (subagent type), if it wasn't the session itself. */
+  by?: string;
+  ts: number;
+  tool: string;
+  /** One line: what it wants to do ("npm test", "Edit src/app.ts"). */
+  summary: string;
+  /** More of the input (the full command, the file and the change, ...), trimmed. */
+  detail?: string;
+  /** The rule "always allow" would add, in words ("Bash(npm test:*) in this project"), if Claude Code offered one. */
+  always?: string;
+}
+
+/** Usage as the statusline sees it (only when the office's statusline bridge is installed). */
+export interface UsageInfo {
+  /** When it was last updated (ms). */
+  ts: number;
+  /** Plan limits (Pro/Max): percent used and when each window resets (ms). */
+  fiveHour?: { usedPct: number; resetsAt?: number };
+  sevenDay?: { usedPct: number; resetsAt?: number };
+  /** Per session: how full the context window is, and the session's cost so far. */
+  sessions: Record<string, { contextPct?: number; costUsd?: number; model?: string }>;
+}
+
 /** What a worker says while walking their report over to the Manager. */
 export const REPORT_ACTION = '📄 Handing in my report';
 
@@ -138,9 +168,13 @@ export interface CostSummary {
 export type ServerMessage =
   /** `token` authorises POST /prompt; only sent to (localhost-only) WebSocket clients. */
   /** `reports` is only sent to WebSocket clients (not the /state debug endpoint). */
-  | { type: 'snapshot'; sessions: SessionState[]; log: LogEntry[]; token?: string; reports?: Report[]; questions?: PendingQuestion[]; cost?: CostSummary }
+  | { type: 'snapshot'; sessions: SessionState[]; log: LogEntry[]; token?: string; reports?: Report[]; questions?: PendingQuestion[]; permissions?: PendingPermission[]; cost?: CostSummary; usage?: UsageInfo }
   /** The questions waiting at the Manager changed (all of them, oldest first). */
   | { type: 'questions'; questions: PendingQuestion[] }
+  /** The permission requests waiting at the Manager changed (all of them, oldest first). */
+  | { type: 'permissions'; permissions: PendingPermission[] }
+  /** Usage from the statusline bridge changed. */
+  | { type: 'usage'; usage: UsageInfo }
   /** A new report arrived, or one changed (marked read). */
   | { type: 'report'; report: Report }
   /** The whole report list changed at once (all marked read, or read ones cleared). Newest first. */

@@ -10,7 +10,9 @@ import { randomBytes } from 'node:crypto';
 import {
   REPORT_ACTION,
   type AskedQuestion,
+  type PendingPermission,
   type PendingQuestion,
+  type UsageInfo,
   type LogEntry,
   type OfficeEvent,
   type Report,
@@ -19,6 +21,9 @@ import {
   type SubagentState,
   type WorkerState,
 } from '../shared/types';
+
+/** Your decision on a permission request, for the permission hook to hand to Claude Code. */
+export type PermissionDecision = { behavior: 'allow'; always: boolean } | { behavior: 'deny'; message?: string };
 
 export const IDLE_AFTER_MS = 2 * 60_000;
 /** Helpers that go quiet this long are dropped. */
@@ -82,15 +87,143 @@ export class OfficeState {
   /** Answers you gave, waiting for the question hook to pick them up. */
   private answers = new Map<string, Record<string, string>>();
 
-  /** `withReports` only for WebSocket clients: report and question text stays off the /state debug endpoint. */
+  /** Permission requests waiting for your decision at the Manager, by id. */
+  private permissions = new Map<string, PendingPermission>();
+  /** Decisions you made, waiting for the permission hook to pick them up. */
+  private decisions = new Map<string, PermissionDecision>();
+  /** Usage from the statusline bridge. */
+  private usage: UsageInfo = { ts: 0, sessions: {} };
+
+  /** `withReports` only for WebSocket clients: report, question and permission text stays off the /state debug endpoint. */
   snapshot(withReports = false): ServerMessage {
     return {
       type: 'snapshot',
       sessions: [...this.sessions.values()],
       log: this.log,
-      ...(withReports ? { reports: this.reports, questions: this.pendingQuestions() } : {}),
+      ...(withReports ? { reports: this.reports, questions: this.pendingQuestions(), permissions: this.pendingPermissions(), usage: this.usage } : {}),
     };
   }
+
+  // ---------- permissions: approve or deny Claude's permission requests at the Manager ----------
+
+  pendingPermissions(): PendingPermission[] {
+    return [...this.permissions.values()].sort((a, b) => a.ts - b.ts);
+  }
+
+  private emitPermissions() {
+    this.emit({ type: 'permissions', permissions: this.pendingPermissions() });
+  }
+
+  /**
+   * The permission hook hands over a request. The worker who asks heads up to the Manager's desk and
+   * waits there for your decision. Returns its id.
+   */
+  askPermission(req: { sessionId: string; agentId?: string; tool: string; summary: string; detail?: string; always?: string }): string {
+    const now = Date.now();
+    const s = this.sessions.get(req.sessionId);
+    const sub = req.agentId ? s?.subagents.find((a) => a.id === req.agentId) : undefined;
+    const p: PendingPermission = {
+      id: randomBytes(12).toString('hex'),
+      sessionId: req.sessionId,
+      name: s ? displayName(s) : 'A session',
+      project: s?.project ?? 'unknown',
+      by: sub?.agentType,
+      ts: now,
+      tool: req.tool,
+      summary: req.summary,
+      detail: req.detail,
+      always: req.always,
+    };
+    this.permissions.set(p.id, p);
+    this.emitPermissions();
+    const w: WorkerState | undefined = sub ?? s;
+    if (s && w) {
+      w.room = 'reception';
+      w.status = 'waiting';
+      w.action = `🔐 Needs your OK: ${shorten(req.summary, 60)}`;
+      w.lastSeen = now;
+      this.emitSession(s);
+      this.addLog(s, sub, 'Permission', `🔐 Asks permission: ${shorten(req.summary, 80)} (decide at the Manager)`, 'reception', now);
+    }
+    return p.id;
+  }
+
+  /**
+   * The permission hook polls for your decision.
+   *   'gone'  -> stop waiting: sent to the terminal, or the session moved on
+   *   null    -> not decided yet
+   *   object  -> your decision (removed)
+   */
+  pollPermission(id: string): 'gone' | null | PermissionDecision {
+    const d = this.decisions.get(id);
+    if (d) {
+      this.decisions.delete(id);
+      return d;
+    }
+    return this.permissions.has(id) ? null : 'gone';
+  }
+
+  /** You decided at the Manager's desk. Returns an error string, or null on success. */
+  decidePermission(id: string, behavior: unknown, always: unknown, message: unknown): string | null {
+    const p = this.permissions.get(id);
+    if (!p) return 'that request is no longer waiting';
+    if (behavior !== 'allow' && behavior !== 'deny') return 'allow or deny';
+    const d: PermissionDecision =
+      behavior === 'allow'
+        ? { behavior, always: always === true && !!p.always }
+        : { behavior, message: typeof message === 'string' && message.trim() ? message.trim().slice(0, 1000) : undefined };
+    this.permissions.delete(id);
+    this.decisions.set(id, d);
+    this.emitPermissions();
+    const s = this.sessions.get(p.sessionId);
+    if (s) {
+      const allowed = d.behavior === 'allow';
+      this.addLog(s, undefined, 'Permission', allowed ? `🔓 You allowed: ${shorten(p.summary, 80)}${d.always ? ' (always)' : ''}` : `⛔ You denied: ${shorten(p.summary, 80)}`, 'reception', Date.now());
+      const w = p.by ? s.subagents.find((a) => a.agentType === p.by) : s;
+      if (w && w.status === 'waiting') {
+        w.status = 'working';
+        w.action = allowed ? 'Got your OK' : 'Permission denied';
+        this.emitSession(s);
+      }
+    }
+    // The hook picks it up within a second or two; don't keep it forever if it never does.
+    setTimeout(() => this.decisions.delete(id), 60_000).unref?.();
+    return null;
+  }
+
+  /** "Answer in terminal" (or the hook gave up): the hook stops waiting, Claude Code asks as usual. */
+  releasePermission(id: string): boolean {
+    if (!this.permissions.delete(id)) return false;
+    this.emitPermissions();
+    return true;
+  }
+
+  /** Drop permission requests a session no longer waits on. */
+  private dropPermissions(sessionId: string, tool?: string) {
+    let changed = false;
+    for (const [id, p] of this.permissions)
+      if (p.sessionId === sessionId && (!tool || p.tool === tool) && this.permissions.delete(id)) changed = true;
+    if (changed) this.emitPermissions();
+  }
+
+  // ---------- usage: what the statusline bridge reports ----------
+
+  /** The statusline bridge sent a session's statusline input. */
+  noteUsage(sessionId: string, u: { fiveHour?: UsageInfo['fiveHour']; sevenDay?: UsageInfo['sevenDay']; contextPct?: number; costUsd?: number; model?: string }) {
+    const now = Date.now();
+    if (u.fiveHour) this.usage.fiveHour = u.fiveHour;
+    if (u.sevenDay) this.usage.sevenDay = u.sevenDay;
+    this.usage.sessions[sessionId] = { contextPct: u.contextPct, costUsd: u.costUsd, model: u.model };
+    // forget sessions that left the office
+    for (const id of Object.keys(this.usage.sessions)) if (!this.sessions.has(id) && id !== sessionId) delete this.usage.sessions[id];
+    // at most a couple of updates a second reach the page
+    this.usage.ts = now;
+    if (now - this.usageEmitAt > 500) {
+      this.usageEmitAt = now;
+      this.emit({ type: 'usage', usage: this.usage });
+    }
+  }
+  private usageEmitAt = 0;
 
   // ---------- questions: answer AskUserQuestion at the Manager ----------
 
@@ -253,6 +386,9 @@ export class OfficeState {
       (e.event === 'UserPromptSubmit' && !e.agent_id) ||
       ((e.event === 'PostToolUse' || e.event === 'PostToolUseFailure') && e.tool === 'AskUserQuestion');
     if (movedOn) this.dropQuestions(e.session_id);
+    // A permission request is settled once the session moved on, or the tool ran (answered in the terminal).
+    if (movedOn) this.dropPermissions(e.session_id);
+    else if ((e.event === 'PostToolUse' || e.event === 'PostToolUseFailure') && e.tool) this.dropPermissions(e.session_id, e.tool);
 
     if (e.event === 'SessionEnd') {
       const s = this.sessions.get(e.session_id);
@@ -472,6 +608,7 @@ export class OfficeState {
     this.cwds.delete(sessionId);
     this.lastPollAt.delete(sessionId);
     this.dropQuestions(sessionId);
+    this.dropPermissions(sessionId);
   }
 
   // ---------- sleeping: the guard fetches long-idle sessions back ----------
@@ -540,6 +677,7 @@ export class OfficeState {
     this.mailbox.delete(sessionId);
     this.headless.delete(sessionId);
     this.dropQuestions(sessionId);
+    this.dropPermissions(sessionId);
     this.lastPromptAt.set(sessionId, Date.now()); // any waiting mailbox poller stands down
     this.dismissed.add(sessionId);
     this.emit({ type: 'remove', id: sessionId });

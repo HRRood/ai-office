@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { CostSummary, LogEntry, PendingQuestion, Report, ServerMessage, SessionState } from '../../shared/types';
+import type { CostSummary, LogEntry, PendingPermission, PendingQuestion, Report, ServerMessage, SessionState, UsageInfo } from '../../shared/types';
 
 const PORT = Number(import.meta.env.VITE_OFFICE_PORT) || 4317;
 const WS_URL = `ws://127.0.0.1:${PORT}/ws`;
@@ -56,6 +56,16 @@ export function answerQuestion(id: string, answers: Record<string, string>): Pro
 /** Hand a question back to the terminal: Claude Code shows its own dialog right away. */
 export function releaseQuestion(id: string): Promise<string | null> {
   return postWithToken('/question/release', { id });
+}
+
+/** Allow (optionally always, with the rule Claude Code suggested) or deny a permission request. */
+export function decidePermission(id: string, behavior: 'allow' | 'deny', opts: { always?: boolean; message?: string } = {}): Promise<string | null> {
+  return postWithToken('/permission/decide', { id, behavior, always: opts.always === true, message: opts.message });
+}
+
+/** Hand a permission request back to the terminal: Claude Code asks there right away. */
+export function releasePermission(id: string): Promise<string | null> {
+  return postWithToken('/permission/release', { id });
 }
 
 // ---------- the Archive: Claude Code settings ----------
@@ -242,8 +252,12 @@ export interface OfficeData {
   reports: Report[];
   /** Questions from Claude waiting for your answer at the Manager, oldest first. */
   questions: PendingQuestion[];
+  /** Permission requests waiting for your decision at the Manager, oldest first. */
+  permissions: PendingPermission[];
   /** Today's spend at API list prices (absent when the server has it turned off). */
   cost?: CostSummary;
+  /** Usage from the statusline bridge (context, session cost, plan limits), when installed. */
+  usage?: UsageInfo;
 }
 
 const CONNECT_TIMEOUT_MS = 4000; // give up on an attempt that hangs
@@ -253,7 +267,7 @@ const OFFLINE_AFTER = 4; // failed attempts before we say "offline"
 
 /** Live office state from the server, reconnecting with backoff. */
 export function useOffice(): OfficeData {
-  const [data, setData] = useState<OfficeData>({ connected: false, conn: 'connecting', sessions: [], log: [], reports: [], questions: [] });
+  const [data, setData] = useState<OfficeData>({ connected: false, conn: 'connecting', sessions: [], log: [], reports: [], questions: [], permissions: [] });
 
   useEffect(() => {
     let ws: WebSocket | undefined;
@@ -358,12 +372,18 @@ function reduce(d: OfficeData, msg: ServerMessage): OfficeData {
         log: msg.log,
         reports: msg.reports ?? d.reports,
         questions: msg.questions ?? [],
+        permissions: msg.permissions ?? [],
         cost: msg.cost ?? d.cost,
+        usage: msg.usage && msg.usage.ts ? msg.usage : d.usage,
       };
     case 'cost':
       return { ...d, cost: msg.cost };
     case 'questions':
       return { ...d, questions: msg.questions };
+    case 'permissions':
+      return { ...d, permissions: msg.permissions };
+    case 'usage':
+      return { ...d, usage: msg.usage };
     case 'report': {
       const rest = d.reports.filter((r) => r.id !== msg.report.id);
       return { ...d, reports: [msg.report, ...rest].sort((a, b) => b.id - a.id).slice(0, 50) };

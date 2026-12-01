@@ -48,7 +48,7 @@ app.post('/event', express.json({ limit: '128kb' }), (req, res) => {
 
 // CORS only for localhost pages (the Vite dev server runs on another port). Anyone else gets no
 // CORS headers, so the browser refuses to send the request.
-app.use(['/prompt', '/launch', '/projects', '/dismiss', '/reports/read', '/reports/read-all', '/reports/clear', '/settings/files', '/settings/file', '/agents/files', '/agents/file', '/agents/delete', '/question/answer', '/question/release', '/wake'], (req, res, next) => {
+app.use(['/prompt', '/launch', '/projects', '/dismiss', '/reports/read', '/reports/read-all', '/reports/clear', '/settings/files', '/settings/file', '/agents/files', '/agents/file', '/agents/delete', '/question/answer', '/question/release', '/permission/decide', '/permission/release', '/wake'], (req, res, next) => {
   const origin = req.headers.origin;
   if (origin && LOCAL_ORIGIN.test(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -295,6 +295,80 @@ app.post('/question/release', express.json({ limit: '4kb' }), (req, res) => {
   if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
   if (!office.releaseQuestion(String(req.body?.id ?? ''))) return res.status(404).json({ error: 'that question is no longer waiting' });
   res.json({ ok: true });
+});
+
+// ---------- permissions: approve or deny Claude's permission requests at the Manager ----------
+
+// The permission hook (hooks/office-permission.js) hands over a request Claude Code would ask you about.
+// 204 = nobody has the office open: answer in the terminal as usual.
+app.post('/permission', express.json({ limit: '256kb' }), (req, res) => {
+  const sessionId = s(req.body?.session_id);
+  const tool = s(req.body?.tool, 200);
+  const summary = s(req.body?.summary, 500);
+  if (!sessionId || !tool || !summary) return res.status(400).json({ error: 'invalid permission request' });
+  if (!officeOpen()) return res.status(204).end();
+  const id = office.askPermission({
+    sessionId,
+    agentId: s(req.body?.agent_id, 120),
+    tool,
+    summary,
+    detail: s(req.body?.detail, 8000),
+    always: s(req.body?.always, 300),
+  });
+  console.log(`🔐 permission request from ${sessionId.slice(0, 8)} (${tool}) waiting at the Manager`);
+  res.status(201).json({ id });
+});
+
+app.get('/permission/poll', (req, res) => {
+  const r = office.pollPermission(String(req.query.id ?? ''));
+  if (r === 'gone') return res.status(410).end();
+  if (r === null) return res.status(204).end();
+  res.json({ decision: r });
+});
+
+// The hook gave up waiting (time limit): the request is back in the terminal.
+app.post('/permission/expire', express.json({ limit: '4kb' }), (req, res) => {
+  office.releasePermission(String(req.body?.id ?? ''));
+  res.status(204).end();
+});
+
+app.post('/permission/decide', express.json({ limit: '8kb' }), (req, res) => {
+  if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
+  const err = office.decidePermission(String(req.body?.id ?? ''), req.body?.behavior, req.body?.always, req.body?.message);
+  if (err) return res.status(409).json({ error: err });
+  console.log(`🔐 permission ${req.body?.behavior === 'allow' ? 'allowed' : 'denied'} from the office`);
+  res.json({ ok: true });
+});
+
+app.post('/permission/release', express.json({ limit: '4kb' }), (req, res) => {
+  if (!tokenOk(req)) return res.status(403).json({ error: 'bad token' });
+  if (!office.releasePermission(String(req.body?.id ?? ''))) return res.status(404).json({ error: 'that request is no longer waiting' });
+  res.json({ ok: true });
+});
+
+// ---------- usage: the statusline bridge (hooks/office-statusline.js) ----------
+
+const num = (v: unknown, lo: number, hi: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : undefined);
+const limitOf = (v: unknown) => {
+  const o = (v ?? {}) as Record<string, unknown>;
+  const usedPct = num(o.used_percentage, 0, 1000);
+  if (usedPct === undefined) return undefined;
+  const resets = num(o.resets_at, 0, 1e11);
+  return { usedPct, resetsAt: resets === undefined ? undefined : resets * 1000 };
+};
+
+app.post('/statusline', express.json({ limit: '64kb' }), (req, res) => {
+  const b = (req.body ?? {}) as Record<string, any>;
+  const sessionId = s(b.session_id);
+  if (!sessionId) return res.status(400).end();
+  office.noteUsage(sessionId, {
+    fiveHour: limitOf(b.rate_limits?.five_hour),
+    sevenDay: limitOf(b.rate_limits?.seven_day),
+    contextPct: num(b.context_window?.used_percentage, 0, 100),
+    costUsd: num(b.cost?.total_cost_usd, 0, 1e6),
+    model: s(b.model?.display_name, 80) ?? s(b.model?.id, 80),
+  });
+  res.status(204).end();
 });
 
 // The mailbox hook (hooks/office-mailbox.js) polls this after each finished turn.

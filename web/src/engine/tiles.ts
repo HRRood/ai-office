@@ -12,8 +12,8 @@
 // shapes. Their tops are rounded off by two bevel steps on every exposed edge; the camera's skew shows
 // the right-hand side of every wall. The floor of the neighbouring room runs on under the gap.
 import type { RoomId } from '../../../shared/rooms.config';
-import { hash, type OfficeMap } from './map';
-import { drawFurniture } from './furniture';
+import { hash, type OfficeMap, type ShipTheme } from './map';
+import { drawFurniture, setFurnitureTheme } from './furniture';
 import { ART_RES, poly, shade, softShadow, type Pt } from './lowpoly';
 import { Mesh, SKEW, VIEW, project, type P2, type V3 } from './mesh';
 
@@ -26,32 +26,195 @@ export const MAX_RISE = 16;
 /** Wall height above the tile: the wall cap is drawn this many px higher than its tile. */
 export const WALL_RISE = 12;
 
-// A worn, lived-in station: muted metals, sand and rust tones.
-const FLOORS: Record<RoomId | 'hall', string> = {
-  library: '#4a3d30',
-  research: '#33444a',
-  serverRoom: '#2a313c',
-  mailroom: '#4a4436',
-  reception: '#352f3c',
-  openOffice: '#4c4e56',
-  workshop: '#323845',
-  whiteboard: '#403c47',
-  meeting: '#2e3440',
-  lounge: '#55372f',
-  dorm: '#2e3447',
-  archive: '#3a3348',
-  hall: '#4a4843',
+/** A rug's three colours: border, field, motif. */
+type Rug = [string, string, string];
+/** A light colour as hex (for faces) and as 'r,g,b' (for glows). */
+type Light = { hex: string; rgb: string };
+
+/** Every colour of the baked ship art that differs between ship themes (geometry is shared). */
+interface Palette {
+  floors: Record<RoomId | 'hall', string>;
+  /** Groove between floor panels: shade() of the room colour (negative = darker, positive = lighter). */
+  seam: number;
+  /** The dark base under everything on board. */
+  ground: string;
+  grime: string;
+  bulkhead: string;
+  cap: string;
+  capEdge: string;
+  hull: string;
+  frame: string;
+  jamb: string;
+  /** Kick band along the foot of a wall, and the dark backs of slots, vents and the light strip. */
+  kick: string;
+  slot: string;
+  louvre: string;
+  pipe: string;
+  clamp: string;
+  /** Rust streak under a wall seam; null: none (a well-kept ship). */
+  rust: string | null;
+  /** Wall light strips: the common colour and the one every fifth run gets. */
+  light: Light;
+  light2: Light;
+  hazard: string;
+  space: string;
+  /** A soft glow over viewport glass ('r,g,b'), or null. */
+  viewGlow: string | null;
+  /** Server room aisle seams. */
+  seamGlow: Light;
+  trench: string;
+  doorSill: string;
+  doorTrack: string;
+  doorPanel: string;
+  doorPanelEntrance: string;
+  liftRim: string;
+  liftPlate: string;
+  liftGlow: string;
+  liftRing: string;
+  rugs: { reception: Rug; meeting: Rug; lounge: Rug; dorm: Rug };
+}
+
+const THEMES: Record<ShipTheme, Palette> = {
+  // Star Destroyer: cold and orderly. Glossy near-black deck panels with light seams, pale grey wall
+  // panels with black trim, thin white (and the odd red) light strips, blue-white viewports.
+  imperial: {
+    floors: {
+      reception: '#1c1f25', // the bridge: darkest
+      openOffice: '#2b2e34',
+      library: '#272a30',
+      research: '#2c3035',
+      serverRoom: '#22252b',
+      mailroom: '#2e3034',
+      workshop: '#26292f',
+      whiteboard: '#2d2f35',
+      meeting: '#24272c',
+      lounge: '#312f2e', // crew areas: a touch warmer grey
+      dorm: '#33312e',
+      archive: '#28292f',
+      hall: '#1f2125',
+    },
+    seam: 0.16,
+    ground: '#0d0e11',
+    grime: 'rgba(0,0,0,0.05)',
+    bulkhead: '#aeb2b8',
+    cap: '#1b1d21',
+    capEdge: '#2a2c31',
+    hull: '#5b5f66',
+    frame: '#2a2d33',
+    jamb: '#2c2e34',
+    kick: '#16171a',
+    slot: '#111215',
+    louvre: '#6a6e76',
+    pipe: '#5a5e66',
+    clamp: '#2a2c31',
+    rust: null,
+    light: { hex: '#e4ecff', rgb: '228,236,255' },
+    light2: { hex: '#e8312a', rgb: '232,49,42' },
+    hazard: '#d4d8de',
+    space: '#070a18',
+    viewGlow: '190,215,255',
+    seamGlow: { hex: '#a8c6ff', rgb: '168,198,255' },
+    trench: '#0e0f12',
+    doorSill: '#2e3136',
+    doorTrack: '#1c1e22',
+    doorPanel: '#8c9198',
+    doorPanelEntrance: '#787e86',
+    liftRim: '#16181c',
+    liftPlate: '#2a2d33',
+    liftGlow: '170,205,255',
+    liftRing: '210,230,255',
+    rugs: {
+      reception: ['#17191d', '#202328', '#5a6a80'],
+      meeting: ['#191a1e', '#24262b', '#8a2a26'],
+      lounge: ['#282725', '#36332f', '#8a2a26'],
+      dorm: ['#24262b', '#30333a', '#6a7080'],
+    },
+  },
+  // Millennium Falcon: worn, lived-in and warm. Tan and ochre plating, darker brown corridor grating,
+  // cream padded walls with brown trim, amber lights, a bit of rust.
+  freighter: {
+    floors: {
+      reception: '#45484b', // the cockpit: cooler console grey
+      openOffice: '#5a4533', // the main hold: warm brown
+      library: '#5a4630',
+      research: '#575143',
+      serverRoom: '#3d3b37',
+      mailroom: '#665638', // the cargo hold: dusty ochre
+      workshop: '#4d483e',
+      whiteboard: '#5b5242',
+      meeting: '#4b3d31',
+      lounge: '#5b3b2c',
+      dorm: '#544637',
+      archive: '#494037',
+      hall: '#3a3128',
+    },
+    seam: -0.2,
+    ground: '#1c1712',
+    grime: 'rgba(10,8,6,0.09)',
+    bulkhead: '#ada085',
+    cap: '#4e3a2c',
+    capEdge: '#634a38',
+    hull: '#5e584c',
+    frame: '#6a5442',
+    jamb: '#5a4636',
+    kick: '#3a2c22',
+    slot: '#1f1914',
+    louvre: '#6a5a48',
+    pipe: '#7a6a58',
+    clamp: '#5a4a3a',
+    rust: '#8c461e',
+    light: { hex: '#ffb35a', rgb: '255,179,90' },
+    light2: { hex: '#f08a4a', rgb: '240,138,74' },
+    hazard: '#d9a53a',
+    space: '#0b1026',
+    viewGlow: null,
+    seamGlow: { hex: '#5fd4e0', rgb: '95,212,224' },
+    trench: '#211b16',
+    doorSill: '#5a4c3c',
+    doorTrack: '#3a3028',
+    doorPanel: '#7c6e5a',
+    doorPanelEntrance: '#6a6e5e',
+    liftRim: '#3a3028',
+    liftPlate: '#54463a',
+    liftGlow: '255,179,90',
+    liftRing: '255,205,140',
+    rugs: {
+      reception: ['#43352c', '#5a3236', '#7a5f42'],
+      meeting: ['#4a3426', '#5e4030', '#9a7a4a'],
+      lounge: ['#3a4440', '#4a5650', '#a8884a'],
+      dorm: ['#4a3a2e', '#5e4a38', '#a08060'],
+    },
+  },
 };
 
-const BULKHEAD = '#3d3f46';
-const CAP = '#2a2c33';
-const HULL = '#272930';
-const FRAME = '#6c7488';
-const JAMB = '#56534c';
-const AMBER = '#ffb35a';
-const TEAL = '#5fd4e0';
-const HAZARD = '#d9a53a';
-const SPACE = '#0b1026';
+// The palette in use while baking (set from map.theme by renderLayers and doorImage).
+let pal: Palette = THEMES.freighter;
+let FLOORS = pal.floors;
+let BULKHEAD = pal.bulkhead;
+let CAP = pal.cap;
+let CAP_EDGE = pal.capEdge;
+let HULL = pal.hull;
+let FRAME = pal.frame;
+let JAMB = pal.jamb;
+let TEAL = pal.seamGlow.hex;
+let HAZARD = pal.hazard;
+let SPACE = pal.space;
+
+/** Select the colours for a map's ship theme (a missing or unknown theme gets the freighter look). */
+function selectTheme(theme: ShipTheme | undefined) {
+  pal = (theme && THEMES[theme]) || THEMES.freighter;
+  setFurnitureTheme(theme ?? 'freighter');
+  FLOORS = pal.floors;
+  BULKHEAD = pal.bulkhead;
+  CAP = pal.cap;
+  CAP_EDGE = pal.capEdge;
+  HULL = pal.hull;
+  FRAME = pal.frame;
+  JAMB = pal.jamb;
+  TEAL = pal.seamGlow.hex;
+  HAZARD = pal.hazard;
+  SPACE = pal.space;
+}
 
 /** Wall solid dimensions (art units). */
 const H = WALL_RISE;
@@ -86,7 +249,7 @@ export interface Region {
 }
 
 /** Tiles that are built as wall solids. The secret door is a wall panel people walk through. */
-const isSolid = (c: string) => c === '#' || c === 'V' || c === 'X';
+const isSolid = (c: string) => c === '#' || c === 'V' || c === 'X' || c === '%';
 const isDoor = (c: string) => c === 'D' || c === 'E';
 /** Outside the hull: open space, nothing is drawn there. */
 const isVoid = (c: string) => c === ' ';
@@ -96,6 +259,7 @@ export function renderLayers(map: OfficeMap, region: Region = { x0: 0, y0: 0, x1
   const T = map.tileSize;
   const { x0, y0, x1, y1 } = region;
   const cols = x1 - x0 + 1;
+  selectTheme(map.theme);
   // Baked at ART_RES device px per art unit; all drawing code below works in art units.
   const floor = document.createElement('canvas');
   floor.width = cols * T * ART_RES;
@@ -105,7 +269,7 @@ export function renderLayers(map: OfficeMap, region: Region = { x0: 0, y0: 0, x1
   fctx.translate(-x0 * T, -y0 * T); // map plan coordinates, cropped to the region
 
   // 1) floors: room by room, as continuous low-relief geometry (anything outside the region is cut off)
-  drawFloors(fctx, map);
+  drawFloors(fctx, map, region);
   // 2) shadows / ambient occlusion on top of the floor
   for (let y = y0; y <= y1; y++)
     for (let x = x0; x <= x1; x++) {
@@ -428,31 +592,56 @@ interface Box {
   y1: number;
 }
 
-function drawFloors(ctx: Ctx, map: OfficeMap) {
+/**
+ * The floors of the tiles in `region` (one more all round, for what reaches across the edge): baking a
+ * deck only draws that deck, not the whole grid (every deck side by side) clipped to it.
+ */
+function drawFloors(ctx: Ctx, map: OfficeMap, region: Region) {
   const T = map.tileSize;
+  const X0 = Math.max(0, region.x0 - 1);
+  const Y0 = Math.max(0, region.y0 - 1);
+  const X1 = Math.min(map.w - 1, region.x1 + 1);
+  const Y1 = Math.min(map.h - 1, region.y1 + 1);
   // the dark base under everything on board; outside the hull stays transparent (space shows through)
-  for (let y = 0; y < map.h; y++)
-    for (let x = 0; x < map.w; x++) if (!isVoid(map.at(x, y))) r(ctx, x * T, y * T, T, T, '#1a1b20');
+  for (let y = Y0; y <= Y1; y++)
+    for (let x = X0; x <= X1; x++) if (!isVoid(map.at(x, y))) r(ctx, x * T, y * T, T, T, pal.ground);
 
   const seen = new Set<string>();
-  for (const id of Object.keys(map.rooms) as RoomId[]) {
-    const [rx0, ry0, rx1, ry1] = map.rooms[id].rect;
-    const key = `${rx0},${ry0},${rx1},${ry1}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+  for (const key of Object.keys(map.rooms)) {
+    const [rx0, ry0, rx1, ry1] = map.rooms[key].rect;
+    if (rx1 < X0 || rx0 > X1 || ry1 < Y0 || ry0 > Y1) continue; // not in this region
+    const rk = `${rx0},${ry0},${rx1},${ry1}`;
+    if (seen.has(rk)) continue;
+    seen.add(rk);
     // the floor runs on under the gap between the room and its slim walls
     const b: Box = { x0: (rx0 + 1) * T - WALL_IN, y0: (ry0 + 1) * T - WALL_IN, x1: rx1 * T + WALL_IN, y1: ry1 * T + WALL_IN };
     ctx.save();
     clipRect(ctx, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
-    roomFloor(ctx, id, b);
+    // a project deck's room (`workshop@3`) gets its kind's floor
+    roomFloor(ctx, key.split('@')[0] as RoomId, b);
     ctx.restore();
   }
 
+  // areas that are rooms in all but name (a bridge tower's conference room) get a room floor
+  const floored = map.areas.filter((a) => a.floor && !(a.rect[2] < X0 || a.rect[0] > X1 || a.rect[3] < Y0 || a.rect[1] > Y1));
+  for (const a of floored) {
+    const [ax0, ay0, ax1, ay1] = a.rect;
+    const b: Box = { x0: (ax0 + 1) * T - WALL_IN, y0: (ay0 + 1) * T - WALL_IN, x1: ax1 * T + WALL_IN, y1: ay1 * T + WALL_IN };
+    ctx.save();
+    clipRect(ctx, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+    roomFloor(ctx, a.floor!, b);
+    ctx.restore();
+  }
+  const inFloored = (x: number, y: number) => floored.some(({ rect: [ax0, ay0, ax1, ay1] }) => x > ax0 && x < ax1 && y > ay0 && y < ay1);
+
+  // sunken floor (a bridge's crew pits), over the room's floor
+  for (const p of map.pits) if (!(p[2] < X0 || p[0] > X1 || p[3] < Y0 || p[1] > Y1)) drawPit(ctx, map, p);
+
   // stray floor outside any room (corridors): grating, tile by tile
-  for (let y = 0; y < map.h; y++)
-    for (let x = 0; x < map.w; x++) {
+  for (let y = Y0; y <= Y1; y++)
+    for (let x = X0; x <= X1; x++) {
       const c = map.at(x, y);
-      if (isSolid(c) || isDoor(c) || isVoid(c) || map.roomAt(x, y)) continue;
+      if (isSolid(c) || isDoor(c) || isVoid(c) || map.roomAt(x, y) || inFloored(x, y)) continue;
       ctx.save();
       ctx.translate(x * T, y * T);
       // reach under the gap beside neighbouring slim walls
@@ -468,8 +657,8 @@ function drawFloors(ctx: Ctx, map: OfficeMap) {
     }
 
   // door thresholds
-  for (let y = 0; y < map.h; y++)
-    for (let x = 0; x < map.w; x++) {
+  for (let y = Y0; y <= Y1; y++)
+    for (let x = X0; x <= X1; x++) {
       const c = map.at(x, y);
       if (!isDoor(c)) continue;
       ctx.save();
@@ -480,8 +669,8 @@ function drawFloors(ctx: Ctx, map: OfficeMap) {
     }
 
   // turbolift pads
-  for (let y = 0; y < map.h; y++)
-    for (let x = 0; x < map.w; x++) {
+  for (let y = Y0; y <= Y1; y++)
+    for (let x = X0; x <= X1; x++) {
       if (map.at(x, y) !== 'U') continue;
       ctx.save();
       ctx.translate(x * T, y * T);
@@ -490,13 +679,77 @@ function drawFloors(ctx: Ctx, map: OfficeMap) {
     }
 
   // grime, scuffs and the odd oil stain: this station has seen some use
-  for (let y = 0; y < map.h; y++)
-    for (let x = 0; x < map.w; x++) {
+  for (let y = Y0; y <= Y1; y++)
+    for (let x = X0; x <= X1; x++) {
       if (map.at(x, y) !== '.') continue;
       const k = hash(x, y, 'grime');
       if (k % 5 !== 0) continue;
-      stain(ctx, k, x * T + 4 + (k % 8), y * T + 4 + ((k >> 4) % 8), 2.4, 'rgba(10,8,6,0.09)');
+      stain(ctx, k, x * T + 4 + (k % 8), y * T + 4 + ((k >> 4) % 8), 2.4, pal.grime);
     }
+}
+
+/**
+ * A crew pit, sunk into the floor of its room: dark deck plates below a raised ledge with a light strip,
+ * and a short flight of steps up to the walkway (the long side facing the room's middle).
+ */
+function drawPit(ctx: Ctx, map: OfficeMap, [px0, py0, px1, py1]: [number, number, number, number]) {
+  const T = map.tileSize;
+  const x0 = px0 * T;
+  const y0 = py0 * T;
+  const x1 = (px1 + 1) * T;
+  const y1 = (py1 + 1) * T;
+  const roomKey = map.roomKeyAt(Math.floor((px0 + px1) / 2), Math.floor((py0 + py1) / 2));
+  const room = roomKey ? map.rooms[roomKey] : undefined;
+  const base = FLOORS[(roomKey?.split('@')[0] as RoomId) ?? 'hall'] ?? FLOORS.hall;
+  const deep = shade(base, -0.42);
+  const m = new Mesh(hash('pit', px0, py0));
+  ctx.save();
+  clipRect(ctx, x0, y0, x1 - x0, y1 - y0);
+  // the pit's own floor: darker, lower plates (no carpet down here)
+  r(ctx, x0, y0, x1 - x0, y1 - y0, shade(deep, -0.3));
+  for (let ty = py0; ty <= py1; ty++)
+    for (let tx = px0; tx <= px1; tx++) {
+      const k = hash('pitp', tx, ty);
+      plate(m, tx * T + 0.4, ty * T + 0.4, tx * T + 15.6, ty * T + 15.6, shade(deep, ((k % 5) - 2) * 0.025), { c: 1.4, b: 0.8, h: 0.25, dome: 0.1, seed: k });
+    }
+  // which long side faces the walkway (towards the middle of the room)
+  const walkBelow = room ? (py0 + py1) / 2 < (room.rect[1] + room.rect[3]) / 2 : true;
+  const L = 2.4; // ledge width
+  const H = 2.2; // ledge height above the pit floor
+  const ledge = shade(base, 0.12);
+  const stairX0 = ((px0 + px1 + 1) / 2) * T - T; // two tiles wide, in the middle
+  const stairX1 = stairX0 + 2 * T;
+  const edge = (ex0: number, ey0: number, ex1: number, ey1: number) =>
+    m.box(ex0, ey0, 0, ex1 - ex0, ey1 - ey0, H, ledge, { bevel: 0.5, bevelH: 0.4, jitter: 0.01 });
+  const top = (y: number, gap: boolean) => {
+    if (!gap) return edge(x0, y, x1, y + L);
+    edge(x0, y, stairX0, y + L);
+    edge(stairX1, y, x1, y + L);
+  };
+  top(y0, !walkBelow);
+  top(y1 - L, walkBelow);
+  edge(x0, y0 + L, x0 + L, y1 - L);
+  edge(x1 - L, y0 + L, x1, y1 - L);
+  // the steps: three treads rising towards the walkway
+  for (let i = 0; i < 3; i++) {
+    const d = 2.6;
+    const sy = walkBelow ? y1 - d * (i + 1) : y0 + d * i;
+    m.box(stairX0, sy, 0, stairX1 - stairX0, d, (H * (3 - i)) / 3, shade(base, 0.04 - i * 0.03), { bevel: 0.3, bevelH: 0.2, jitter: 0.01 });
+  }
+  m.draw(ctx);
+  // a light strip along the inside of the ledge, the classic Imperial glow
+  ctx.globalAlpha = 0.85;
+  const lx0 = x0 + L;
+  const lx1 = x1 - L;
+  const strip = (sx0: number, sx1: number, y: number) => r(ctx, sx0, y, sx1 - sx0, 0.7, pal.light.hex);
+  for (const [y, gap] of [[y0 + L, !walkBelow], [y1 - L - 0.7, walkBelow]] as const) {
+    if (gap) {
+      strip(lx0, stairX0, y);
+      strip(stairX1, lx1, y);
+    } else strip(lx0, lx1, y);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
 }
 
 /** A grating: a raised frame around chunky slats over a dark sump. */
@@ -563,14 +816,14 @@ function roomFloor(ctx: Ctx, id: RoomId, b: Box) {
   const base = FLOORS[id] ?? FLOORS.hall;
   const m = new Mesh(hash('floor', id));
   // the groove colour between panels: the same material, a touch deeper (no black seams)
-  r(ctx, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, shade(base, -0.2));
+  r(ctx, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, shade(base, pal.seam));
   const after: Array<() => void> = [];
   const tint = (k: number, amt = 0.03) => shade(base, ((k % 5) - 2) * amt);
 
   switch (id) {
     case 'library': {
       // long warm deck planks, three per tile row, staggered with random lengths
-      r(ctx, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, shade(base, -0.1));
+      r(ctx, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, shade(base, pal.seam / 2));
       const PW = 16 / 3;
       for (let y = b.y0, row = 0; y < b.y1; y += PW, row++) {
         let x = b.x0 - (hash('lib', row) % 40);
@@ -619,9 +872,9 @@ function roomFloor(ctx: Ctx, id: RoomId, b: Box) {
         m.face([[b.x0, y - 0.25, 0.02], [b.x1, y - 0.25, 0.02], [b.x1, y + 0.25, 0.02], [b.x0, y + 0.25, 0.02]], TEAL, { emissive: true, alpha: 0.55, layer: 1 });
         after.push(() => {
           const g = ctx.createLinearGradient(0, y - 3, 0, y + 3);
-          g.addColorStop(0, 'rgba(95,212,224,0)');
-          g.addColorStop(0.5, 'rgba(95,212,224,0.14)');
-          g.addColorStop(1, 'rgba(95,212,224,0)');
+          g.addColorStop(0, `rgba(${pal.seamGlow.rgb},0)`);
+          g.addColorStop(0.5, `rgba(${pal.seamGlow.rgb},0.14)`);
+          g.addColorStop(1, `rgba(${pal.seamGlow.rgb},0)`);
           ctx.fillStyle = g;
           ctx.fillRect(b.x0, y - 3, b.x1 - b.x0, 6);
         });
@@ -640,7 +893,7 @@ function roomFloor(ctx: Ctx, id: RoomId, b: Box) {
       for (let ty = 3; ty * 16 + b.y0 - 16 < b.y1; ty += 3) {
         const ya = b.y0 + (ty - 1) * 16 + 9.4;
         const yb = ya + 3.8;
-        m.face([[b.x0, ya + 0.6, 0], [b.x1, ya + 0.6, 0], [b.x1, yb, 0], [b.x0, yb, 0]], '#1b2028', { layer: 2, jitter: 0 });
+        m.face([[b.x0, ya + 0.6, 0], [b.x1, ya + 0.6, 0], [b.x1, yb, 0], [b.x0, yb, 0]], pal.trench, { layer: 2, jitter: 0 });
         m.face([[b.x0, ya, 0.45], [b.x1, ya, 0.45], [b.x1, ya + 0.6, 0], [b.x0, ya + 0.6, 0]], shade(base, -0.1), { layer: 2, jitter: 0 });
         for (const [cy, rad, col] of [[ya + 1.7, 0.55, '#262a31'], [ya + 2.9, 0.4, '#3d3630']] as Array<[number, number, string]>) {
           m.push().translate(b.x0, cy, rad).rotateY(Math.PI / 2).cylinder(0, 0, 0, rad, rad, b.x1 - b.x0, 6, col, { layer: 3, jitter: 0, rot: 0 }).pop();
@@ -680,7 +933,7 @@ function roomFloor(ctx: Ctx, id: RoomId, b: Box) {
           plate(m, x + 0.35, y + 0.35, x + 31.65, y + 31.65, tint(k, 0.02), { c: 1.4, b: 1.0, h: 0.4, dome: 0.28, seed: k });
         }
       // a big rug under the table
-      rug(m, b.x0 + 8, b.y0 + 24, b.x1 - 8, b.y1 - 24, '#3b2f45', '#4a3d58', '#7a6a8a', 3);
+      rug(m, b.x0 + 8, b.y0 + 24, b.x1 - 8, b.y1 - 24, ...pal.rugs.meeting, 3);
       break;
     }
     case 'whiteboard': {
@@ -699,18 +952,18 @@ function roomFloor(ctx: Ctx, id: RoomId, b: Box) {
     case 'reception': {
       carpet(m, b, base, 'rec');
       // a rug in front of the manager's desk
-      rug(m, b.x0 + 24, b.y0 + 40, b.x1 - 24, b.y1 - 24, '#43352c', '#5a3236', '#7a5f42', 1);
+      rug(m, b.x0 + 24, b.y0 + 40, b.x1 - 24, b.y1 - 24, ...pal.rugs.reception, 1);
       break;
     }
     case 'lounge': {
       carpet(m, b, base, 'lounge');
-      rug(m, b.x0 + 8, b.y0 + 40, b.x0 + 104, b.y0 + 88, '#2f4a4a', '#3c5e5c', '#a8884a', 2);
+      rug(m, b.x0 + 8, b.y0 + 40, b.x0 + 104, b.y0 + 88, ...pal.rugs.lounge, 2);
       break;
     }
     case 'dorm': {
       carpet(m, b, base, 'dorm', 8, 0.6);
       // a runner down the aisle between the bunks
-      rug(m, b.x0 + 33, b.y0 + 4, b.x0 + 47, b.y1 - 4, '#3a3048', '#4b4266', '#8a7ab0', 4);
+      rug(m, b.x0 + 33, b.y0 + 4, b.x0 + 47, b.y1 - 4, ...pal.rugs.dorm, 4);
       break;
     }
     default: {
@@ -728,22 +981,22 @@ function roomFloor(ctx: Ctx, id: RoomId, b: Box) {
 /** A turbolift pad: a round steel plate with glowing rings, flush with the floor. */
 function drawLiftPad(ctx: Ctx) {
   const c = 8;
-  ctx.fillStyle = '#2b2f38';
+  ctx.fillStyle = pal.liftRim;
   ctx.beginPath();
   ctx.arc(c, c, 7.6, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#3c4250';
+  ctx.fillStyle = pal.liftPlate;
   ctx.beginPath();
   ctx.arc(c, c, 6.4, 0, Math.PI * 2);
   ctx.fill();
   const glow = ctx.createRadialGradient(c, c, 0, c, c, 6.4);
-  glow.addColorStop(0, 'rgba(79,240,255,0.55)');
-  glow.addColorStop(1, 'rgba(79,240,255,0)');
+  glow.addColorStop(0, `rgba(${pal.liftGlow},0.55)`);
+  glow.addColorStop(1, `rgba(${pal.liftGlow},0)`);
   ctx.fillStyle = glow;
   ctx.beginPath();
   ctx.arc(c, c, 6.4, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(120,245,255,0.9)';
+  ctx.strokeStyle = `rgba(${pal.liftRing},0.9)`;
   ctx.lineWidth = 0.6;
   for (const r of [6.4, 4.2, 2]) {
     ctx.beginPath();
@@ -763,7 +1016,7 @@ function drawLiftPad(ctx: Ctx) {
 }
 
 function drawDoorFloor(ctx: Ctx, map: OfficeMap, x: number, y: number, entrance: boolean) {
-  const base = '#4a4740';
+  const base = pal.doorSill;
   const m = new Mesh(hash('door', x, y));
   const blocked = (c: string) => isSolid(c) || isDoor(c);
   // a door in a horizontal wall: people pass north-south
@@ -778,7 +1031,7 @@ function drawDoorFloor(ctx: Ctx, map: OfficeMap, x: number, y: number, entrance:
   // blast-door threshold: raised sill plates either side of a grated track
   const [tx0, ty0, tx1, ty1] = rect(5.6, 0, 10.4, 16);
   ctx.save();
-  grate(ctx, m, tx0, ty0, tx1, ty1, '#3a3834', false);
+  grate(ctx, m, tx0, ty0, tx1, ty1, pal.doorTrack, false);
   ctx.restore();
   for (const [u0, u1] of [[0.2, 5.6], [10.4, 15.8]]) {
     const [a, b, c, d] = rect(u0, -0.2, u1, 16.2);
@@ -833,9 +1086,10 @@ export function doorImage(map: OfficeMap, x: number, y: number, step: number): H
   const pairLo = isDoor(along(-1)); // the doorway continues on the u = 0 side
   const pairHi = isDoor(along(1)); // ... on the u = 16 side
   const mode = pairLo === pairHi ? 'both' : pairHi ? 'lo' : 'hi'; // which side(s) the panels hide in
-  const key = `${ns ? 1 : 0}${entrance ? 1 : 0}${mode}:${step}`;
+  const key = `${map.theme}:${ns ? 1 : 0}${entrance ? 1 : 0}${mode}:${step}`;
   let c = doorCache.get(key);
   if (c) return c;
+  selectTheme(map.theme);
   c = document.createElement('canvas');
   c.width = DOOR_BOX.w * ART_RES;
   c.height = DOOR_BOX.h * ART_RES;
@@ -848,7 +1102,7 @@ export function doorImage(map: OfficeMap, x: number, y: number, step: number): H
   const m = new Mesh(entrance ? 71 : 70);
   // the layout is written for a door in a horizontal wall (panels slide along x); swap for the other way
   const P = (u: number, v: number): [number, number] => (ns ? [u, v] : [v, u]);
-  const panel = entrance ? '#4f5a56' : '#4b5060';
+  const panel = entrance ? pal.doorPanelEntrance : pal.doorPanel;
   const light = ease > 0.05 ? '#58e07a' : '#ff5a4a';
   const v0 = WALL_IN + 1.1;
   const v1 = 16 - WALL_IN - 1.1;
@@ -876,7 +1130,7 @@ export function doorImage(map: OfficeMap, x: number, y: number, step: number): H
     // a window slit and the hazard edge on the meeting side
     const edge = side < 0 ? u1 - 0.7 : u0;
     if (w > 1.4) {
-      slab(edge, edge + 0.7, 0.4, H - 0.4, '#d9a53a', { dv: 0.06, layer: 1 });
+      slab(edge, edge + 0.7, 0.4, H - 0.4, HAZARD, { dv: 0.06, layer: 1 });
       const wa = side < 0 ? Math.max(u0 + 0.8, u1 - 4.2) : u0 + 1.2;
       const wb = side < 0 ? u1 - 1.2 : Math.min(u1 - 0.8, u0 + 4.2);
       if (wb - wa > 0.6) slab(wa, wb, 6.2, 9.0, '#16202c', { dv: 0.05, layer: 1 });
@@ -1039,7 +1293,6 @@ function wallSolid(m: Mesh, o: Outline, last: boolean) {
   }
   m.face(r2.map(([px, py]) => [px, py, H] as V3), CAP, { jitter: 0, layer: 1 });
 }
-const CAP_EDGE = '#34363e';
 
 type Glass =
   | { kind: 'front'; x0: number; x1: number; y: number; z0: number; z1: number }
@@ -1054,7 +1307,7 @@ function frontOf(map: OfficeMap, x: number, y: number): number | null {
 /** A viewport in a wall's front face. */
 const isFaceWindow = (map: OfficeMap, x: number, y: number) => map.at(x, y) === 'V' && frontOf(map, x, y) !== null;
 /** A plain bulkhead front (the light strip, kick band and pipes run continuously along these). */
-const isFaceWall = (map: OfficeMap, x: number, y: number) => frontOf(map, x, y) !== null && map.at(x, y) !== 'V';
+const isFaceWall = (map: OfficeMap, x: number, y: number) => frontOf(map, x, y) !== null && map.at(x, y) !== 'V' && map.at(x, y) !== '%';
 
 /** Glass geometry of a viewport tile (shared by drawWall and windowGlass). */
 function glassOf(map: OfficeMap, x: number, y: number): (Glass & { l: boolean; r: boolean; xa: number; xb: number }) | null {
@@ -1092,8 +1345,34 @@ function faceRun(map: OfficeMap, x: number, y: number): [number, number] {
   return [a, b];
 }
 
+/**
+ * Solid hull plating (`%`): the armour between the rooms and the brim, one seamless block the height of
+ * the walls. Plates in 2x2-tile panels with the odd greeble on top; sides only where the hull ends.
+ */
+function drawHullBlock(ctx: Ctx, map: OfficeMap, x: number, y: number) {
+  const m = new Mesh(hash('hullb', x, y));
+  const H = WALL_RISE;
+  const k = hash('hullp', x >> 1, y >> 1);
+  const top = shade(pal.hull, ((k % 5) - 2) * 0.025 - 0.04);
+  const open = (c: string) => c !== '%';
+  m.face([[0, 0, H], [16, 0, H], [16, 16, H], [0, 16, H]], top, { jitter: 0 });
+  if (open(map.at(x, y + 1))) m.face([[0, 16, 0], [16, 16, 0], [16, 16, H], [0, 16, H]], shade(pal.hull, -0.12), { jitter: 0 });
+  if (open(map.at(x + 1, y))) m.face([[16, 0, 0], [16, 16, 0], [16, 16, H], [16, 0, H]], shade(pal.hull, -0.28), { jitter: 0 });
+  // panel seams along the 2x2 panel edges
+  const seam = shade(pal.hull, -0.2);
+  if (x % 2 === 0 && !open(map.at(x - 1, y))) m.box(-0.2, 0, H, 0.4, 16, 0.05, seam, { jitter: 0, layer: 1 });
+  if (y % 2 === 0 && !open(map.at(x, y - 1))) m.box(0, -0.2, H, 16, 0.4, 0.05, seam, { jitter: 0, layer: 1 });
+  // surface detail: vents, sensor blisters, armour plates
+  const g = hash('greeble', x, y) % 11;
+  if (g === 0) m.box(4, 5, H, 7, 5, 1.2, shade(pal.hull, 0.06), { bevel: 0.4, bevelH: 0.3, layer: 2 });
+  else if (g === 3) m.cylinder(8, 8, H, 2.2, 1.6, 1.4, 6, shade(pal.hull, 0.1), { layer: 2 });
+  else if (g === 6) for (let i = 0; i < 3; i++) m.box(3, 4 + i * 3, H, 10, 1.2, 0.5, shade(pal.hull, -0.18), { jitter: 0, layer: 2 });
+  m.draw(ctx);
+}
+
 function drawWall(ctx: Ctx, map: OfficeMap, x: number, y: number) {
   const c = map.at(x, y);
+  if (c === '%') return drawHullBlock(ctx, map, x, y);
   const last = y === map.h - 1;
   const L = joins(map.at(x - 1, y));
   const R = joins(map.at(x + 1, y));
@@ -1119,6 +1398,12 @@ function drawWall(ctx: Ctx, map: OfficeMap, x: number, y: number) {
     if (!g.l) det.box(-0.6, FY - WIN_D - 0.1, WIN_Z0, 1.2, WIN_D + 0.1, WIN_Z1 - WIN_Z0, FRAME, { jitter: 0, layer: 2 });
     // a sill ledge under the glass
     det.box(g.l ? g.xa - 0.5 : 0, FY - 0.4, 0.7, (g.r ? g.xb + 0.5 : 16) - (g.l ? g.xa - 0.5 : 0), 1.0, 0.6, shade(FRAME, -0.1), { jitter: 0, layer: 2, bevel: 0.25, bevelH: 0.2 });
+    const vg = pal.viewGlow;
+    if (vg) {
+      // a cool glow off the glass (drawn last, over the stars and frame)
+      const [sx, sy] = project([(g.x0 + g.x1) / 2, g.y, (g.z0 + g.z1) / 2]);
+      glows.push(() => glow(ctx, sx, sy, 6, vg, 0.14));
+    }
   } else if (glass?.kind === 'side') {
     // a viewport in the right-hand side of a north-south wall
     const g = glass;
@@ -1133,7 +1418,7 @@ function drawWall(ctx: Ctx, map: OfficeMap, x: number, y: number) {
     const k = hash('wall', x, y);
     const Y = { y: FY, layer: 2 };
     // kick band along the floor
-    frontRecess(base, 0, 16, 0.3, 1.7, 0.35, 0.45, '#24252a', shade(BULKHEAD, -0.1), { l: !runL, r: !runR, ...Y });
+    frontRecess(base, 0, 16, 0.3, 1.7, 0.35, 0.45, pal.kick, shade(BULKHEAD, -0.1), { l: !runL, r: !runR, ...Y });
     if (last) {
       // the outer hull: plain, heavy plating
       for (const px of [0.6, 8.6]) frontRecess(base, px, px + 6.8, 2.6, 9.2, 0.5, 0.7, shade(HULL, -0.1), HULL, Y);
@@ -1144,7 +1429,7 @@ function drawWall(ctx: Ctx, map: OfficeMap, x: number, y: number) {
       const special = k % 7;
       if (special === 2) {
         // control panel with indicator lights
-        const rc = frontRecess(base, 8.6, 15.4, PZ0, PZ1, 0.7, 0.85, '#1b1c21', BULKHEAD, Y);
+        const rc = frontRecess(base, 8.6, 15.4, PZ0, PZ1, 0.7, 0.85, pal.slot, BULKHEAD, Y);
         for (const [lx, col, rgb] of [[10.6, '#e8534a', '232,83,74'], [12.4, '#58e07a', '88,224,122']] as Array<[number, string, string]>) {
           const lz = rc.izb - 0.9;
           det.face([[lx - 0.45, rc.Yb + 0.02, lz - 0.45], [lx + 0.45, rc.Yb + 0.02, lz - 0.45], [lx + 0.45, rc.Yb + 0.02, lz + 0.45], [lx - 0.45, rc.Yb + 0.02, lz + 0.45]], col, { emissive: true, layer: 3 });
@@ -1154,10 +1439,10 @@ function drawWall(ctx: Ctx, map: OfficeMap, x: number, y: number) {
         det.face([[rc.ixa + 0.3, rc.Yb + 0.02, rc.iza + 0.3], [rc.ixb - 0.3, rc.Yb + 0.02, rc.iza + 0.3], [rc.ixb - 0.3, rc.Yb + 0.02, rc.iza + 0.9], [rc.ixa + 0.3, rc.Yb + 0.02, rc.iza + 0.9]], HAZARD, { layer: 3, jitter: 0 });
       } else if (special === 4) {
         // a vent: dark slot with louvres
-        const rc = frontRecess(base, 8.6, 15.4, PZ0, PZ1, 0.7, 0.85, '#202126', BULKHEAD, Y);
+        const rc = frontRecess(base, 8.6, 15.4, PZ0, PZ1, 0.7, 0.85, shade(pal.slot, 0.04), BULKHEAD, Y);
         for (let i = 0; i < 2; i++) {
           const lz = rc.iza + 0.35 + i * 1.25;
-          det.face([[rc.ixa + 0.2, rc.Yb + 0.02, lz], [rc.ixb - 0.2, rc.Yb + 0.02, lz], [rc.ixb - 0.2, rc.Yb + 0.5, lz + 0.6], [rc.ixa + 0.2, rc.Yb + 0.5, lz + 0.6]], '#4a4c55', { layer: 3, jitter: 0 });
+          det.face([[rc.ixa + 0.2, rc.Yb + 0.02, lz], [rc.ixb - 0.2, rc.Yb + 0.02, lz], [rc.ixb - 0.2, rc.Yb + 0.5, lz + 0.6], [rc.ixa + 0.2, rc.Yb + 0.5, lz + 0.6]], pal.louvre, { layer: 3, jitter: 0 });
         }
       } else {
         frontRecess(base, 8.6, 15.4, PZ0, PZ1, 0.6, 0.8, pk, BULKHEAD, Y);
@@ -1165,15 +1450,16 @@ function drawWall(ctx: Ctx, map: OfficeMap, x: number, y: number) {
       // accent light strip: continuous along the run, lit or dimmed per run
       const rk = hash('run', run[0], y);
       const on = rk % 3 !== 0;
-      const lightCol = rk % 5 === 0 ? TEAL : AMBER;
-      const rc = frontRecess(base, runL ? 0 : 0.4, runR ? 16 : 15.6, LZ0, LZ1, 0.45, 0.6, '#1d1e22', shade(BULKHEAD, -0.05), { l: !runL, r: !runR, ...Y });
+      const light = rk % 5 === 0 ? pal.light2 : pal.light;
+      const lightCol = light.hex;
+      const rc = frontRecess(base, runL ? 0 : 0.4, runR ? 16 : 15.6, LZ0, LZ1, 0.45, 0.6, shade(pal.slot, 0.02), shade(BULKHEAD, -0.05), { l: !runL, r: !runR, ...Y });
       const lz0 = rc.iza + 0.12;
       const lz1 = rc.izb - 0.12;
       det.face([[rc.ixa, rc.Yb + 0.02, lz0], [rc.ixb, rc.Yb + 0.02, lz0], [rc.ixb, rc.Yb + 0.02, lz1], [rc.ixa, rc.Yb + 0.02, lz1]], on ? lightCol : shade(lightCol, -0.6), { emissive: true, layer: 3 });
       if (on) {
         glows.push(() => {
           const g = ctx.createLinearGradient(0, FY - LZ0, 0, FY - LZ0 + 2.5);
-          g.addColorStop(0, lightCol === TEAL ? 'rgba(95,212,224,0.24)' : 'rgba(255,179,90,0.22)');
+          g.addColorStop(0, `rgba(${light.rgb},0.23)`);
           g.addColorStop(1, 'rgba(0,0,0,0)');
           ctx.fillStyle = g;
           ctx.fillRect(SKEW * LZ0, FY - LZ0, 16, 2.5);
@@ -1183,13 +1469,13 @@ function drawWall(ctx: Ctx, map: OfficeMap, x: number, y: number) {
       if (rk % 4 === 1 && run[1] > run[0]) {
         const px0 = runL ? 0 : 0.8;
         const px1 = runR ? 16 : 15.2;
-        det.push().translate(px0, FY + 0.45, 9.15).rotateY(Math.PI / 2).cylinder(0, 0, 0, 0.55, 0.55, px1 - px0, 6, '#6e675e', { jitter: 0, layer: 2, rot: 0 }).pop();
-        det.box(7, FY - 0.3, 8.35, 2, 1.5, 1.6, '#4a443e', { jitter: 0, layer: 3, bevel: 0.3, bevelH: 0.3 });
+        det.push().translate(px0, FY + 0.45, 9.15).rotateY(Math.PI / 2).cylinder(0, 0, 0, 0.55, 0.55, px1 - px0, 6, pal.pipe, { jitter: 0, layer: 2, rot: 0 }).pop();
+        det.box(7, FY - 0.3, 8.35, 2, 1.5, 1.6, pal.clamp, { jitter: 0, layer: 3, bevel: 0.3, bevelH: 0.3 });
       }
       // rust streak under a seam
-      if (k % 6 === 3) {
+      if (k % 6 === 3 && pal.rust) {
         const sx = 7.6 + (k % 3) * 0.3;
-        det.face([[sx - 0.5, FY + 0.02, 6.2], [sx + 0.5, FY + 0.02, 6.2], [sx + 0.25, FY + 0.02, 2.6], [sx - 0.1, FY + 0.02, 2.0]], '#8c461e', { emissive: true, alpha: 0.35, layer: 3 });
+        det.face([[sx - 0.5, FY + 0.02, 6.2], [sx + 0.5, FY + 0.02, 6.2], [sx + 0.25, FY + 0.02, 2.6], [sx - 0.1, FY + 0.02, 2.0]], pal.rust, { emissive: true, alpha: 0.35, layer: 3 });
       }
     }
   }

@@ -79,7 +79,7 @@ export interface DecorView {
 const isWallish = (c: string) => c === '#' || c === 'V';
 
 /** Wall solids as tiles.ts builds them (the secret door is a wall too). */
-const isSolid = (c: string) => c === '#' || c === 'V' || c === 'X';
+const isSolid = (c: string) => c === '#' || c === 'V' || c === 'X' || c === '%';
 
 interface Gift {
   /** map pixels, absolute */
@@ -89,7 +89,29 @@ interface Gift {
   h: number;
   color: string;
   ribbon: string;
+  /** Imperial cargo crate (grey with red straps) instead of a wrapped present. */
+  crate: boolean;
 }
+
+/** The Imperial palette (Star Destroyer theme): the decorations go Empire Day. */
+const IMP = {
+  black: '#15171a',
+  gun: '#3a3e44',
+  grey: '#6e737a',
+  red: '#c8262b',
+  white: '#e8ecf2',
+  light: '#dfe8ff',
+  /** a lit red bulb: the palette red, a touch hotter so it reads as a light */
+  redLight: '#e8343a',
+} as const;
+
+/** Imperial cargo crates: [body, strap]. */
+const CRATE_COLORS: Array<[string, string]> = [
+  [IMP.grey, IMP.red],
+  ['#5a5f66', IMP.red],
+  ['#868b92', IMP.red],
+  [IMP.gun, IMP.red],
+];
 
 const GIFT_COLORS: Array<[string, string]> = [
   ['#e8534a', '#f2d13d'],
@@ -118,10 +140,15 @@ export class HolidayDecor {
   private flakes: Array<{ x: number; speed: number; drift: number; size: number; phase: number }> = [];
   /** How many gifts are under the big tree today. */
   giftCount = 1;
+  /** Star Destroyer theme: every piece is drawn in its Imperial look. */
+  private readonly imp: boolean;
 
   /** `reserved`: floor tiles that are spoken for (e.g. the manager's seat); no decorations go there. */
   constructor(private readonly map: OfficeMap, reserved: Tile[] = []) {
     const T = map.tileSize;
+    this.imp = map.theme === 'imperial';
+    const crate = this.imp;
+    const palette = crate ? CRATE_COLORS : GIFT_COLORS;
     const add = (m: Map<number, number[]>, x: number, y: number) => m.set(y, [...(m.get(y) ?? []), x]);
     for (let y = 0; y < map.h; y++)
       for (let x = 0; x < map.w; x++) {
@@ -143,6 +170,7 @@ export class HolidayDecor {
     for (const [x, y] of reserved) taken.add(`${x},${y}`);
     const baseline = this.reachable(taken);
     for (const id of Object.keys(map.rooms) as Array<keyof OfficeMap['rooms']>) {
+      if (map.isAlias(id)) continue; // a stand-in for another room: that one gets its own gifts
       const [x0, y0, x1, y1] = map.rooms[id].rect;
       const free = map.overflow[id].filter(([x, y]) => {
         const againstWall = isWallish(map.at(x, y - 1)) || isWallish(map.at(x - 1, y)) || isWallish(map.at(x + 1, y));
@@ -158,10 +186,10 @@ export class HolidayDecor {
           taken.delete(key); // would cut something off
           continue;
         }
-        const [color, ribbon] = GIFT_COLORS[hash(id, i) % GIFT_COLORS.length];
+        const [color, ribbon] = palette[hash(id, i) % palette.length];
         const w = 7 + (hash('w', id, i) % 4);
         const h = 6 + (hash('h', id, i) % 4);
-        this.sintGifts.push({ tile, gift: { x: tile[0] * T + (16 - w) / 2, y: tile[1] * T + 14 - h, w, h, color, ribbon } });
+        this.sintGifts.push({ tile, gift: { x: tile[0] * T + (16 - w) / 2, y: tile[1] * T + 14 - h, w, h, color, ribbon, crate } });
       }
     }
 
@@ -184,8 +212,8 @@ export class HolidayDecor {
           const k = hash('slot', ring, i);
           const w = 6 + (k % 5);
           const h = 5 + ((k >> 3) % 5);
-          const [color, ribbon] = GIFT_COLORS[k % GIFT_COLORS.length];
-          slots.push({ x: cx - Math.cos(a) * rx - w / 2, y: base + Math.sin(a) * ry - h - 2, w, h, color, ribbon });
+          const [color, ribbon] = palette[k % palette.length];
+          slots.push({ x: cx - Math.cos(a) * rx - w / 2, y: base + Math.sin(a) * ry - h - 2, w, h, color, ribbon, crate });
         }
       }
       // spread the order a little so the pile grows evenly left and right
@@ -211,8 +239,8 @@ export class HolidayDecor {
     const queue: Tile[] = [map.entrance];
     while (queue.length) {
       const [x, y] = queue.pop()!;
-      const link = map.linkAt(x, y); // turbolifts lead to other decks
-      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1], ...(link ? [link] : [])]) {
+      const links = map.linkAt(x, y) ?? []; // turbolifts lead to other decks
+      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1], ...links] as Tile[]) {
         const k = `${nx},${ny}`;
         if (!seen.has(k) && walk(nx, ny)) {
           seen.add(k);
@@ -237,26 +265,33 @@ export class HolidayDecor {
   }
 
   /** Decorations that belong to row `row` (drawn right after that row's walls/furniture, before its workers). */
-  drawRow(h: Holiday, row: number, v: DecorView, t: number) {
+  /**
+   * One row's decorations, only those in columns x0..x1 (the part of the deck on screen: the grid holds
+   * every deck side by side, and drawing a whole row's worth only to clip most of it away cost the most
+   * GPU time of the whole frame).
+   */
+  drawRow(h: Holiday, row: number, v: DecorView, t: number, x0 = -Infinity, x1 = Infinity) {
     if (!h) return;
-    for (const x of this.faces.get(row) ?? []) (h === 'christmas' ? fairyLights : bunting)(v, x, row, t);
+    const inCols = (x: number) => x >= x0 && x <= x1;
+    const { imp } = this;
+    for (const x of this.faces.get(row) ?? []) if (inCols(x)) (h === 'christmas' ? fairyLights : bunting)(v, x, row, t, imp);
     if (h === 'christmas') {
-      for (const x of this.plants.get(row) ?? []) christmasTree(v, x, row, t);
+      for (const x of this.plants.get(row) ?? []) if (inCols(x)) christmasTree(v, x, row, t, imp);
       const tree = this.bigTree;
-      if (tree) {
+      if (tree && inCols(Math.floor(tree.cx / this.map.tileSize))) {
         const T = this.map.tileSize;
         const shown = tree.slots.slice(0, Math.min(this.giftCount, tree.slots.length));
         // gifts behind the trunk line go before the tree, the rest after (in their own row)
         for (const g of shown) if (Math.floor((g.y + g.h) / T) === row && g.y + g.h < tree.base - 4) giftBox(v, g);
-        if (row === tree.row) bigChristmasTree(v, tree.cx, tree.base, t);
+        if (row === tree.row) bigChristmasTree(v, tree.cx, tree.base, t, imp);
         for (const g of shown) if (Math.floor((g.y + g.h) / T) === row && g.y + g.h >= tree.base - 4) giftBox(v, g);
       }
     }
     if (h === 'sinterklaas') {
-      for (const x of this.desks.get(row) ?? []) if (hash('letter', x, row) % 3 === 0) chocolateLetter(v, x, row);
-      for (const x of this.tables.get(row) ?? []) pepernoten(v, x, row);
-      for (const [x, y] of this.shoeTiles) if (y === row) shoe(v, x, y);
-      for (const { tile, gift } of this.sintGifts) if (tile[1] === row) giftBox(v, gift);
+      for (const x of this.desks.get(row) ?? []) if (inCols(x) && hash('letter', x, row) % 3 === 0) chocolateLetter(v, x, row);
+      for (const x of this.tables.get(row) ?? []) if (inCols(x)) pepernoten(v, x, row);
+      for (const [x, y] of this.shoeTiles) if (y === row && inCols(x)) shoe(v, x, y, imp);
+      for (const { tile, gift } of this.sintGifts) if (tile[1] === row && inCols(tile[0])) giftBox(v, gift);
     }
   }
 
@@ -349,6 +384,14 @@ function inArt(v: DecorView, ox: number, oy: number, draw: (ctx: Ctx) => void) {
 /** Cached soft radial glow sprites, one per color (cheap to stamp every frame). */
 const glowSprites = new Map<string, HTMLCanvasElement>();
 function glow(ctx: Ctx, x: number, y: number, r: number, color: string, alpha: number) {
+  const c = glowCanvas(color);
+  const a = ctx.globalAlpha;
+  ctx.globalAlpha = a * alpha;
+  ctx.drawImage(c, x - r, y - r, r * 2, r * 2);
+  ctx.globalAlpha = a;
+}
+
+function glowCanvas(color: string): HTMLCanvasElement {
   let c = glowSprites.get(color);
   if (!c) {
     c = document.createElement('canvas');
@@ -364,10 +407,7 @@ function glow(ctx: Ctx, x: number, y: number, r: number, color: string, alpha: n
     g.fillRect(0, 0, 64, 64);
     glowSprites.set(color, c);
   }
-  const a = ctx.globalAlpha;
-  ctx.globalAlpha = a * alpha;
-  ctx.drawImage(c, x - r, y - r, r * 2, r * 2);
-  ctx.globalAlpha = a;
+  return c;
 }
 
 /** A two-facet diamond (a lit bulb's hot core, a twinkle). */
@@ -413,11 +453,81 @@ function star3d(m: Mesh, cx: number, cy: number, cz: number, r: number, color: s
   for (let i = 0; i < 10; i++) m.face([front, pts[i], pts[(i + 1) % 10]], color, { jitter: 0, strength: 0.8 });
 }
 
+// ---------- Imperial (Star Destroyer) variants ----------
+
+/** How much each drum of the Imperial "tree" narrows toward its top. */
+const DRUM_TAPER = 0.9;
+
+/** A point on (or `out` units outside) the wall of a stepped drum tier, like onCone. */
+function onDrum(cx: number, cy: number, ry: number, [z0, h, r]: Tier, a: number, f: number, out = 0): V3 {
+  const rr = r * (1 - (1 - DRUM_TAPER) * f) + out;
+  return [cx + Math.cos(a) * rr, cy + Math.sin(a) * rr * ry, z0 + h * f];
+}
+
+/** Stacked, slightly tapered drums in black and gunmetal: a stylised Imperial monument for a "tree". */
+function monumentTiers(m: Mesh, cx: number, cy: number, ry: number, tiers: Tier[], sides: number) {
+  tiers.forEach(([z0, h, r], i) =>
+    m.cylinder(cx, cy, z0, r, r * DRUM_TAPER, h, sides, i % 2 ? IMP.gun : '#24272c', {
+      ry,
+      rot: Math.PI / sides,
+      jitter: 0.02,
+      topColor: shade(IMP.grey, -0.12),
+    }),
+  );
+}
+
+/**
+ * An Imperial crest standing upright facing the viewer (in place of the star): a white disc with a dark
+ * ring, six dark spokes and a hub. Flat faces stacked with `layer` so they always draw in order.
+ */
+function crest3d(m: Mesh, cx: number, cy: number, cz: number, r: number) {
+  const o = { jitter: 0, strength: 0.5 };
+  const ring = (rr: number, n: number, dy: number, rot = 0): V3[] =>
+    Array.from({ length: n }, (_, i) => {
+      const a = rot + (i / n) * Math.PI * 2;
+      return [cx + Math.cos(a) * rr, cy + dy, cz - Math.sin(a) * rr] as V3;
+    });
+  m.face(ring(r, 12, 0), IMP.white, { ...o, layer: 1 });
+  m.face(ring(r * 0.86, 12, 0.02), IMP.black, { ...o, layer: 2 });
+  m.face(ring(r * 0.72, 12, 0.04), '#c9ced6', { ...o, layer: 3 });
+  const sw = r * 0.09;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2 + Math.PI / 2;
+    const ux = Math.cos(a);
+    const uz = -Math.sin(a);
+    const nx = -uz * sw;
+    const nz = ux * sw;
+    const e = r * 0.74;
+    const dy = cy + 0.06;
+    m.face([[cx + nx, dy, cz + nz], [cx + ux * e + nx, dy, cz + uz * e + nz], [cx + ux * e - nx, dy, cz + uz * e - nz], [cx - nx, dy, cz - nz]], IMP.black, { ...o, layer: 4 });
+  }
+  m.face(ring(r * 0.27, 6, 0.08, Math.PI / 6), IMP.black, { ...o, layer: 4 });
+  m.face(ring(r * 0.13, 6, 0.1, Math.PI / 6), IMP.white, { ...o, layer: 5 });
+}
+
+/** An Imperial cargo crate: a grey box with a darker lid and two red straps (same footprint as present). */
+function cargoCrate(ctx: Ctx, x: number, y: number, w: number, h: number, color: string, strap: string, seed = 0) {
+  softShadow(ctx, x + w / 2 + 0.8, y + h - 0.3, w * 0.7, 1.5, 0.4);
+  const m = new Mesh(seed);
+  const d = Math.min(w * 0.75, h * 0.5);
+  const ht = h - d;
+  const y0 = y + h - d;
+  const lid = Math.min(0.7, ht * 0.18);
+  const sw = Math.min(0.55, w / 12); // strap half width
+  const e = 0.07;
+  m.box(x, y0, 0, w, d, ht - lid, color, { chamfer: 0.2, jitter: 0.02 });
+  m.box(x, y0, ht - lid, w, d, lid, shade(color, -0.2), { chamfer: 0.2, bevel: 0.2, jitter: 0.02 });
+  for (const sx of [x + w * 0.27, x + w * 0.73]) m.box(sx - sw, y0 - e, 0, sw * 2, d + e * 2, ht + e, strap, { jitter: 0.02 });
+  m.draw(ctx);
+}
+
 /**
  * A wrapped present: screen top-left (x, y), screen size w x h, floor contact along y + h.
  * A real box (lid rim bevelled) with two ribbon bands wrapped around it and a bow of two loops.
+ * `crate`: an Imperial cargo crate instead.
  */
-function present(ctx: Ctx, x: number, y: number, w: number, h: number, color: string, ribbon: string, seed = 0) {
+function present(ctx: Ctx, x: number, y: number, w: number, h: number, color: string, ribbon: string, seed = 0, crate = false) {
+  if (crate) return cargoCrate(ctx, x, y, w, h, color, ribbon, seed);
   softShadow(ctx, x + w / 2 + 0.8, y + h - 0.3, w * 0.7, 1.5, 0.4);
   const m = new Mesh(seed);
   const d = Math.min(w * 0.75, h * 0.5); // depth
@@ -459,9 +569,52 @@ const PLANT_TIERS: Tier[] = [
   [16.8, 6.6, 3.4],
 ];
 
+/** The Imperial plant tree: stepped drums on a plinth, starting where the fir's pot ends. */
+const IMP_PLANT_TIERS: Tier[] = [
+  [4.2, 4.4, 7],
+  [8.6, 4, 5.6],
+  [12.6, 3.8, 4.2],
+  [16.4, 3.4, 2.9],
+  [19.8, 2.2, 1.7],
+];
+
+/** Imperial look of the plant tree: a black/gunmetal stepped monument, red baubles, white lights, a crest on top. */
+function paintImperialPlantTree(ctx: Ctx, tx: number, ty: number) {
+  softShadow(ctx, 8.5, 14.8, 7.5, 1.8, 0.35);
+  const m = new Mesh(hash('ptree', tx, ty));
+  const cx = 8;
+  const cy = 11;
+  const ry = 0.78;
+  m.cylinder(cx, cy + 0.4, 0, 4, 4, 3.4, 8, IMP.gun, { ry: 0.8, jitter: 0.02 });
+  m.cylinder(cx, cy + 0.4, 3.4, 4.5, 4.3, 0.8, 8, IMP.grey, { ry: 0.8, jitter: 0.02 });
+  monumentTiers(m, cx, cy, ry, IMP_PLANT_TIERS, 8);
+  m.cylinder(cx, cy, 22, 0.45, 0.3, 1, 6, IMP.grey, { ry }); // the crest's mount
+  const spots: Array<[number, number, number]> = [
+    [0, 0.28, 0.55], [0, 0.62, 0.35], [0, 0.86, 0.6], [1, 0.22, 0.45],
+    [1, 0.58, 0.6], [2, 0.38, 0.5], [2, 0.76, 0.45], [3, 0.52, 0.5],
+  ];
+  const bulbs: Bulb[] = [];
+  spots.forEach(([ti, a, f], i) => {
+    const k = hash(tx, ty, i);
+    const bauble = i % 2 === 0;
+    const c = bauble ? IMP.red : IMP.light;
+    const p = onDrum(cx, cy, ry, IMP_PLANT_TIERS[ti], a * Math.PI, f, bauble ? 0.7 : 0.35);
+    if (bauble) m.ball(p[0], p[1], p[2], 0.85, 0.85, 0.85, shade(c, -0.1), { jitter: 0.02 });
+    else m.ball(p[0], p[1], p[2], 0.5, 0.5, 0.6, IMP.black, { jitter: 0 });
+    const [sx, sy] = project(p);
+    bulbs.push({ x: sx, y: sy, c: bauble ? IMP.redLight : c, k });
+  });
+  crest3d(m, cx, cy, 24, 2.3);
+  m.draw(ctx);
+  present(ctx, 0, 11, 5, 5, IMP.grey, IMP.red, hash('pp', tx, ty), true);
+  present(ctx, 11, 12, 5, 4, '#5a5f66', IMP.red, hash('pq', tx, ty), true);
+  return { bulbs, star: project([cx, cy, 24]) };
+}
+
 /** The plant's place taken by a small decorated fir in a red pot, with two presents in front. */
-function christmasTree(v: DecorView, tx: number, ty: number, t: number) {
-  const b = bake(`ptree:${tx},${ty}`, v.s, [-1.5, -17, 19, 34], (ctx) => {
+function christmasTree(v: DecorView, tx: number, ty: number, t: number, imp = false) {
+  const b = bake(`${imp ? 'imp:' : ''}ptree:${tx},${ty}`, v.s, [-1.5, -17, 19, 34], (ctx) => {
+    if (imp) return paintImperialPlantTree(ctx, tx, ty);
     softShadow(ctx, 8.5, 14.8, 7.5, 1.8, 0.35);
     const m = new Mesh(hash('ptree', tx, ty));
     const cx = 8;
@@ -499,7 +652,7 @@ function christmasTree(v: DecorView, tx: number, ty: number, t: number) {
       const on = Math.floor(t / (350 + (k % 300))) % 2 === 0 || k % 3 === 0;
       if (on) glow(ctx, x, y, 2.4, c, 0.55);
     }
-    glow(ctx, b.data.star[0], b.data.star[1], 4, '#ffe066', 0.45);
+    glow(ctx, b.data.star[0], b.data.star[1], 4, imp ? IMP.light : '#ffe066', 0.45);
     ctx.globalCompositeOperation = 'source-over';
     for (const { x, y, c, k } of b.data.bulbs) {
       const on = Math.floor(t / (350 + (k % 300))) % 2 === 0 || k % 3 === 0;
@@ -569,7 +722,11 @@ function pepernoten(v: DecorView, tx: number, ty: number) {
 }
 
 /** A shoe by the window with a carrot for the Sint's horse. */
-function shoe(v: DecorView, tx: number, ty: number) {
+function shoe(v: DecorView, tx: number, ty: number, imp = false) {
+  if (imp) {
+    stamp(v, bake(`imp:boot:${tx},${ty}`, v.s, [1, -6, 15, 22], (ctx) => paintBoot(ctx, tx, ty)), v.px(tx), v.py(ty));
+    return;
+  }
   const b = bake(`shoe:${tx},${ty}`, v.s, [1, 0, 15, 16], (ctx) => {
     softShadow(ctx, 8.4, 13.6, 5.2, 1.2, 0.4);
     const m = new Mesh(hash('shoe', tx, ty));
@@ -596,10 +753,39 @@ function shoe(v: DecorView, tx: number, ty: number) {
   stamp(v, b, v.px(tx), v.py(ty));
 }
 
-/** A wrapped present at absolute map-pixel coordinates. */
+/** A polished black Imperial officer's boot by the window, the carrot for the Sint's horse in its shaft. */
+function paintBoot(ctx: Ctx, tx: number, ty: number) {
+  softShadow(ctx, 8.4, 13.6, 5.2, 1.2, 0.4);
+  const m = new Mesh(hash('shoe', tx, ty));
+  const leather = '#1c1e22';
+  const y0 = 11.2;
+  const d = 2.6;
+  m.box(3.8, y0 - 0.1, 0, 8.6, d + 0.2, 0.6, '#0b0c0e', { chamfer: 0.6, jitter: 0 }); // sole
+  m.box(4.1, y0, 0.6, 4.8, d, 1.5, leather, { chamfer: 1, bevel: 0.7, jitter: 0.01 }); // toe
+  m.box(8.4, y0, 0.6, 3.8, d, 6.4, leather, { chamfer: 0.7, bevel: 0.3, jitter: 0.01 }); // shaft
+  // polish: a cool highlight on the toe cap and down the shaft's front
+  m.face([[5, y0 + d + 0.02, 1.5], [7.4, y0 + d + 0.02, 1.7], [7.4, y0 + d + 0.02, 1.95], [5.2, y0 + d + 0.02, 1.8]], '#8a9099', { jitter: 0, emissive: true, layer: 1 });
+  m.face([[9.2, y0 + d + 0.02, 1.6], [9.6, y0 + d + 0.02, 1.6], [9.6, y0 + d + 0.02, 6.4], [9.2, y0 + d + 0.02, 6.4]], '#4a4f57', { jitter: 0, emissive: true, layer: 1 });
+  m.face([[9, y0 + 0.5, 7.02], [11.6, y0 + 0.5, 7.02], [11.6, y0 + d - 0.5, 7.02], [9, y0 + d - 0.5, 7.02]], '#050607', { jitter: 0 });
+  // carrot, tip tucked into the shaft
+  m.push().translate(10.2, y0 + d / 2, 11).rotateY(-0.28).rotateX(Math.PI);
+  m.cylinder(0, 0, 0, 0.95, 0, 4.6, 6, '#f08a2a');
+  m.pop();
+  m.push().translate(9.05, y0 + d / 2, 11.15);
+  for (const [ay, ax, c] of [[-0.6, 0.1, '#5cbf5f'], [0.1, -0.2, '#4caf50'], [0.7, 0.2, '#3a8f3e']] as Array<[number, number, string]>) {
+    m.push().rotateY(ay).rotateX(ax);
+    m.cylinder(0, 0, 0, 0.35, 0, 2.4, 4, c);
+    m.pop();
+  }
+  m.pop();
+  m.draw(ctx);
+}
+
+/** A wrapped present (or Imperial crate) at absolute map-pixel coordinates. */
 function giftBox(v: DecorView, g: Gift) {
-  const b = bake(`gift:${g.x},${g.y},${g.w},${g.h},${g.color}`, v.s, [g.x - 2, g.y - 3, g.w + 5, g.h + 5], (ctx) =>
-    present(ctx, g.x, g.y, g.w, g.h, g.color, g.ribbon, hash('gift', g.x, g.y)),
+  const key = `${g.crate ? 'crate' : 'gift'}:${g.x},${g.y},${g.w},${g.h},${g.color}`;
+  const b = bake(key, v.s, [g.x - 2, g.y - 3, g.w + 5, g.h + 5], (ctx) =>
+    present(ctx, g.x, g.y, g.w, g.h, g.color, g.ribbon, hash('gift', g.x, g.y), g.crate),
   );
   stamp(v, b, v.px(0), v.py(0));
 }
@@ -612,9 +798,52 @@ const BIG_TIERS: Tier[] = [
   [52, 14, 5],
 ];
 
+/** The big Imperial "tree": seven stepped drums and a spire, under the crest. */
+const IMP_BIG_TIERS: Tier[] = [
+  [6, 9, 22],
+  [15, 9, 18],
+  [24, 8.5, 14.5],
+  [32.5, 8, 11],
+  [40.5, 7.5, 8],
+  [48, 7, 5.2],
+  [55, 6, 3],
+];
+
+/** Imperial look of the big tree: a stepped black/gunmetal monument with red baubles, red/white lights, a crest. */
+function paintImperialBigTree(ctx: Ctx, cx: number, base: number) {
+  const cy = base - 5;
+  const ry = 0.6;
+  softShadow(ctx, cx + 2, base - 1, 26, 5, 0.4);
+  const m = new Mesh(hash('bigtree', cx));
+  m.cylinder(cx, cy, 0, 9, 8.4, 3, 8, IMP.gun, { ry, topColor: shade(IMP.grey, -0.1), jitter: 0.02 });
+  m.cylinder(cx, cy, 3, 4, 3.6, 3, 8, IMP.black, { ry, jitter: 0.02 });
+  monumentTiers(m, cx, cy, ry, IMP_BIG_TIERS, 10);
+  m.cylinder(cx, cy, 61, 1, 0.6, 4.6, 6, IMP.grey, { ry }); // spire carrying the crest
+  const bulbs: Bulb[] = [];
+  for (let i = 0; i < 34; i++) {
+    const k = hash('big', i);
+    const tier = IMP_BIG_TIERS[k % 6];
+    const f = 0.15 + (((k >> 4) % 70) / 100);
+    const a = Math.PI * (0.12 + 0.76 * (((k >> 8) % 100) / 100));
+    if (i % 3 === 0) {
+      const p = onDrum(cx, cy, ry, tier, a, f, 1.4);
+      m.ball(p[0], p[1], p[2], 1.6, 1.6, 1.6, IMP.red, { detail: 1, jitter: 0.02 }); // bauble
+      continue;
+    }
+    const p = onDrum(cx, cy, ry, tier, a, f, 0.5);
+    m.ball(p[0], p[1], p[2], 0.7, 0.7, 0.9, IMP.black, { jitter: 0 }); // bulb (lit live)
+    const [sx, sy] = project(p);
+    bulbs.push({ x: sx, y: sy, c: i % 2 ? IMP.light : IMP.redLight, k });
+  }
+  crest3d(m, cx, cy, 70, 4.6);
+  m.draw(ctx);
+  return { bulbs, star: project([cx, cy, 70]) };
+}
+
 /** The big decorated tree; (cx, base) in map pixels, base = front of the stand on the floor. */
-function bigChristmasTree(v: DecorView, cx: number, base: number, t: number) {
-  const b = bake(`bigtree:${cx},${base}`, v.s, [cx - 34, base - 84, 64, 96], (ctx) => {
+function bigChristmasTree(v: DecorView, cx: number, base: number, t: number, imp = false) {
+  const b = bake(`${imp ? 'imp:' : ''}bigtree:${cx},${base}`, v.s, [cx - 34, base - 84, 64, 96], (ctx) => {
+    if (imp) return paintImperialBigTree(ctx, cx, base);
     const cy = base - 5;
     const ry = 0.6;
     softShadow(ctx, cx + 2, base - 1, 26, 5, 0.4);
@@ -650,7 +879,7 @@ function bigChristmasTree(v: DecorView, cx: number, base: number, t: number) {
     ctx.globalCompositeOperation = 'lighter';
     for (const { x, y, c } of lit) glow(ctx, x, y, 3, c, 0.6);
     const pulse = 0.6 + 0.4 * Math.sin(t / 400);
-    glow(ctx, b.data.star[0], b.data.star[1], 11, '#ffe066', 0.7 * pulse);
+    glow(ctx, b.data.star[0], b.data.star[1], 11, imp ? IMP.light : '#ffe066', 0.7 * pulse);
     ctx.globalCompositeOperation = 'source-over';
     for (const { x, y, c } of lit) diamond(ctx, x, y, 0.65, 0.9, c);
   });
@@ -726,34 +955,132 @@ function onFace(ctx: Ctx) {
   ctx.transform(1, 0, -SKEW, 1, SKEW * 16, 0);
 }
 
-function fairyLights(v: DecorView, tx: number, ty: number, t: number) {
-  inTile(v, tx, ty, (ctx) => {
-    onFace(ctx);
-    // the wire sags between tiles; ends meet the neighbours' wires at y0
-    const y0 = 16 - WALL_RISE + 2;
-    const sag = 1.6;
-    const wy = (x: number) => y0 + sag * (1 - ((x - 8) / 8) ** 2);
-    const bulbs = [0, 1, 2, 3].map((i) => {
-      const bx = 2 + i * 4;
-      const k = hash(tx, ty, i);
-      return { bx, by: wy(bx), c: LIGHT_COLORS[k % LIGHT_COLORS.length], on: Math.floor(t / (400 + (k % 400)) + (k % 5)) % 3 !== 0 };
-    });
-    for (const b of bulbs) if (b.on) glow(ctx, b.bx, b.by + 1.8, 3.6, b.c, 0.6);
-    ctx.strokeStyle = '#1d3b2a';
-    ctx.lineWidth = 0.4;
-    ctx.beginPath();
-    ctx.moveTo(0, y0);
-    ctx.quadraticCurveTo(8, y0 + sag * 2, 16, y0);
-    ctx.stroke();
-    for (const b of bulbs) {
-      poly(ctx, [[b.bx - 0.4, b.by - 0.1], [b.bx + 0.4, b.by - 0.1], [b.bx + 0.45, b.by + 0.5], [b.bx - 0.45, b.by + 0.5]], '#2a3a30');
-      diamond(ctx, b.bx, b.by + 1.6, 0.8, 1.15, b.on ? b.c : shade(b.c, -0.62));
+/**
+ * Twinkling fairy lights along a wall's front face. Drawn from baked pieces: the wire with its sockets
+ * (the same on every tile), one bulb per colour and state, and the cached glow sprite. (Drawn live it was a
+ * save, a stroke and a dozen fills per wall tile every frame.)
+ */
+const FL_Y0 = 16 - WALL_RISE + 2; // the wire's ends, where it meets the neighbouring tiles' wires
+const FL_SAG = 1.6;
+const flWire = (x: number) => FL_Y0 + FL_SAG * (1 - ((x - 8) / 8) ** 2);
+/** A point on a wall's front face (face-local art units) -> tile-local plan art units (see onFace). */
+const facePoint = (x: number, y: number): Pt => [x - SKEW * y + SKEW * 16, y - WALL_IN];
+
+function fairyLights(v: DecorView, tx: number, ty: number, t: number, imp = false) {
+  const ox = v.px(tx);
+  const oy = v.py(ty);
+  stamp(v, bake(imp ? 'imp:fl-wire' : 'fl-wire', v.s, [-12, -2, 30, 18], (ctx) => paintFairyWire(ctx, imp)), ox, oy);
+  for (let i = 0; i < 4; i++) {
+    const bx = 2 + i * 4;
+    const by = flWire(bx);
+    const k = hash(tx, ty, i);
+    // Imperial: red and cool-white pinpoints, strictly alternating along the wall
+    const c = imp ? (i % 2 === 0 ? IMP.redLight : IMP.light) : LIGHT_COLORS[k % LIGHT_COLORS.length];
+    const on = Math.floor(t / (400 + (k % 400)) + (k % 5)) % 3 !== 0;
+    if (on) {
+      const [gx, gy] = facePoint(bx, by + 1.8);
+      glowSprite(v, ox + gx * v.s, oy + gy * v.s, 3.6 * v.s, c, 0.6);
     }
-  });
+    const [px, py] = facePoint(bx, by + 1.6);
+    stamp(v, bake(`fl-bulb:${c}:${on ? 1 : 0}`, v.s, [-2, -2, 4, 4], (ctx) => paintBulb(ctx, c, on)), ox + px * v.s, oy + py * v.s);
+  }
 }
 
-function bunting(v: DecorView, tx: number, ty: number) {
-  inTile(v, tx, ty, (ctx) => {
+function paintFairyWire(ctx: Ctx, imp = false) {
+  onFace(ctx);
+  ctx.strokeStyle = imp ? IMP.gun : '#1d3b2a';
+  ctx.lineWidth = 0.4;
+  ctx.beginPath();
+  ctx.moveTo(0, FL_Y0);
+  ctx.quadraticCurveTo(8, FL_Y0 + FL_SAG * 2, 16, FL_Y0);
+  ctx.stroke();
+  for (let i = 0; i < 4; i++) {
+    const bx = 2 + i * 4;
+    const by = flWire(bx);
+    poly(ctx, [[bx - 0.4, by - 0.1], [bx + 0.4, by - 0.1], [bx + 0.45, by + 0.5], [bx - 0.45, by + 0.5]], imp ? IMP.black : '#2a3a30');
+  }
+}
+
+/** A bulb centred on the origin, leaning with the wall face. */
+function paintBulb(ctx: Ctx, c: string, on: boolean) {
+  ctx.transform(1, 0, -SKEW, 1, 0, 0);
+  diamond(ctx, 0, 0, 0.8, 1.15, on ? c : shade(c, -0.62));
+}
+
+/** The cached glow of `glow`, drawn at a device point (the current transform) with radius r. */
+function glowSprite(v: DecorView, x: number, y: number, r: number, color: string, alpha: number) {
+  const { ctx } = v;
+  const a = ctx.globalAlpha;
+  ctx.globalAlpha = a * alpha;
+  ctx.drawImage(glowCanvas(color), x - r, y - r, r * 2, r * 2);
+  ctx.globalAlpha = a;
+}
+
+/**
+ * Bunting along a wall's front face. It never moves and its colours only depend on the column (mod 3), so
+ * it's baked in 3 variants and stamped: drawn live it was ~8 fills, a stroke and a save per wall tile,
+ * thousands per frame, the single biggest cost of a frame.
+ */
+function bunting(v: DecorView, tx: number, ty: number, _t = 0, imp = false) {
+  const variant = ((tx % 3) + 3) % 3;
+  const b = bake(`${imp ? 'imp:' : ''}bunting:${variant}`, v.s, [-12, -2, 30, 18], (ctx) => (imp ? paintImperialBunting : paintBunting)(ctx, variant));
+  stamp(v, b, v.px(tx), v.py(ty));
+}
+
+/**
+ * Empire Day bunting: pennants in Imperial red, black and grey; the red ones carry a white disc with a
+ * tiny dark crest (ring, spokes, hub). Same wire and pennant shape as paintBunting.
+ */
+function paintImperialBunting(ctx: Ctx, variant: number) {
+  onFace(ctx);
+  const y0 = 16 - CAP_ZS + 0.4;
+  const sag = 1.2;
+  const wy = (x: number) => y0 + sag * (1 - ((x - 8) / 8) ** 2);
+  ctx.strokeStyle = IMP.grey;
+  ctx.lineWidth = 0.4;
+  ctx.beginPath();
+  ctx.moveTo(0, y0);
+  ctx.quadraticCurveTo(8, y0 + sag * 2, 16, y0);
+  ctx.stroke();
+  const colors = [IMP.red, IMP.black, IMP.grey];
+  for (let i = 0; i < 4; i++) {
+    const x0 = i * 4 + 0.3;
+    const x1 = i * 4 + 3.7;
+    const xm = i * 4 + 2;
+    const ci = (variant * 4 + i) % 3;
+    const c = colors[ci];
+    const tip: Pt = [xm + 0.15, wy(xm) + 3.6];
+    poly(ctx, [[x0, wy(x0)], [xm, wy(xm)], tip], shade(c, ci === 1 ? 0.25 : 0.12));
+    poly(ctx, [[xm, wy(xm)], [x1, wy(x1)], tip], shade(c, -0.2));
+    if (ci !== 0) continue;
+    // the white disc with the crest, in the wide upper part of the pennant
+    const dx = xm + 0.03;
+    const dy = wy(xm) + 1.15;
+    ctx.fillStyle = IMP.white;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 0.82, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = IMP.black;
+    ctx.lineWidth = 0.13;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 0.6, 0, Math.PI * 2);
+    for (let s = 0; s < 3; s++) {
+      const a = (s / 3) * Math.PI + Math.PI / 2;
+      ctx.moveTo(dx + Math.cos(a) * 0.52, dy + Math.sin(a) * 0.52);
+      ctx.lineTo(dx - Math.cos(a) * 0.52, dy - Math.sin(a) * 0.52);
+    }
+    ctx.stroke();
+    ctx.fillStyle = IMP.black;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 0.17, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** The bunting in tile-local art units (origin: the tile's top-left), colours offset by `variant`. */
+function paintBunting(ctx: Ctx, variant: number) {
+  {
+    const tx = variant;
     onFace(ctx);
     const y0 = 16 - CAP_ZS + 0.4; // just under the cap's front rim
     const sag = 1.2;
@@ -774,7 +1101,7 @@ function bunting(v: DecorView, tx: number, ty: number) {
       poly(ctx, [[x0, wy(x0)], [xm, wy(xm)], tip], shade(c, 0.12));
       poly(ctx, [[xm, wy(xm)], [x1, wy(x1)], tip], shade(c, -0.2));
     }
-  });
+  }
 }
 
 /** Height where the slim walls' vertical faces end (bunting hangs just under it). */

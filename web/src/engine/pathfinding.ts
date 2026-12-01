@@ -4,6 +4,7 @@ import type { OfficeMap, Tile } from './map';
 
 /** Path cost of a turbolift ride, in tiles walked. */
 const LIFT_COST = 3;
+const NO_LINKS: Tile[] = [];
 
 export function findPath(map: OfficeMap, start: Tile, goal: Tile): Tile[] {
   const { w, h } = map;
@@ -57,9 +58,9 @@ export function findPath(map: OfficeMap, start: Tile, goal: Tile): Tile[] {
         heap.push(n, tentative + hScore(n));
       }
     }
-    // a turbolift: ride to the linked tile on the other deck (about as long as a few steps)
-    const link = map.links.get(cur);
-    if (link && map.isWalkable(link[0], link[1])) {
+    // a turbolift: ride to a linked tile on another deck (about as long as a few steps)
+    for (const link of map.links.get(cur) ?? NO_LINKS) {
+      if (!map.isWalkable(link[0], link[1])) continue;
       const n = idx(link[0], link[1]);
       const tentative = gScore[cur] + LIFT_COST;
       if (!closed[n] && tentative < gScore[n]) {

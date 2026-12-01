@@ -7,26 +7,28 @@ Size: `S` a few hours · `M` a day or two · `L` several days.
 
 ## Top picks
 
-- [ ] ⭐ **A deck per project** · `L`
-  Each project in `office.projects.json` gets its own deck in the ship model, stacked with `stack`, and its
-  workers live there. The Main Deck keeps the shared rooms. Most of the work exists already: decks,
-  turbolifts, stacked drawing, deck switching and keybinds. Still to do:
-  - generate (or template) a deck per project and place its `stack` so the decks don't overlap
-  - route a session's rooms to its project's deck (room ids per deck, or a deck-aware room mapping)
-  - a deck button per project, and the R / F keys going through them in height order
-  - what to do with a project that has no deck yet (new deck opens, or it falls back to the Main Deck)
+- [x] ⭐ **A deck per project** · `L`
+  Done: projects get a deck from the `projectDecks` template when their first session comes aboard (4 on
+  the Star Destroyer, hanging below the Main Deck), work rooms per project deck, a turbolift hub with a
+  deck chooser, deck buttons and R / F through them, decks freed when a project leaves, and the Main Deck
+  as the fallback when all are taken. Open:
+  - [ ] check the ship model in the browser (where the project decks hang in the outside view)
+  - [ ] rooms on a project deck can't be clicked or hovered yet (picking skips them)
+  - [ ] a project deck on the Falcon (it has no `projectDecks` yet)
 
-- [ ] ⭐ **Bridge command screens** · `M`
-  Vader's bridge has two crew pits of consoles that show nothing yet. Turn them into the command center:
-  - a *Needs you / Working / Done* board across all sessions
-  - cost, token and usage-limit gauges (5-hour and 7-day), from the statusline or OTel data
-  - E at a console opens it full size
-  This turns the backlog's "Command center view" and "Usage-limit gauges" into one place on the bridge.
+- [x] ⭐ **Bridge command screens** · `M`
+  Done: E at a bridge console (or 🛰 Command in the header) opens a *Needs you / Working / Done* board,
+  today's spend per model, and 5-hour / 7-day limit gauges plus per-session context from the statusline
+  bridge (`npm run install-hooks -- --statusline`). Open:
+  - [ ] token counts (not only cost) in the spend gauge
+  - [ ] show the gauges on the bridge consoles themselves (glowing bars in the world)
 
-- [ ] ⭐ **Approve permission requests on the bridge** · `M`
-  A worker waiting for permission rides the turbolift up and waits at Vader's desk; walk up, press E and
-  choose Allow or Deny. Uses the `PermissionRequest` hook decision. Needs the page's access token and origin
-  checks, like the settings terminal.
+- [x] ⭐ **Approve permission requests on the bridge** · `M`
+  Done: the `PermissionRequest` hook (`hooks/office-permission.js`) sends the request to the office and
+  the worker waits at the Manager's desk (🔐 on his tag). Press E there or use 🔐 Approvals to choose
+  Allow, Always allow (the suggested rule), Deny (with a reason) or Answer in terminal. Decisions need the
+  access token and a localhost origin. Open:
+  - [ ] check whether the terminal also shows its prompt while the hook waits (undocumented)
 
 ## Deck system
 

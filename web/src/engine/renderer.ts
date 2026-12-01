@@ -13,7 +13,9 @@
 import { ENTRANCE_ROOM, SLEEP_ROOM, type RoomId } from '../../../shared/rooms.config';
 import { REPORT_ACTION, type SessionState, type WorkerStatus } from '../../../shared/types';
 import { displayName, shorten } from '../../../shared/names';
-import { hash, loadMap, type LayoutId, type OfficeMap, type Tile } from './map';
+import { Application } from 'pixi.js';
+import { deckRoomKey, hash, loadMap, type AreaDef, type LayoutId, type OfficeMap, type RoomKey, type Tile } from './map';
+import { PixiCtx } from './pixiCtx';
 import { HOLIDAY_INFO, HolidayDecor, currentDate, currentHoliday, giftsUnderTree, santaHat, type DecorView, type Holiday } from './holidays';
 import { findPath } from './pathfinding';
 import { ARCHETYPES, CHAR_SCALE, SESSION_COLORS, SKINS, SPRITE_FEET, SPRITE_HEAD, SPRITE_UNITS, getSprite, type Dir, type Frame, type Look } from './sprites';
@@ -103,6 +105,46 @@ const charProj = (v: V3): [number, number] => {
   const [sx, sy] = isoOf(v);
   return [sx * CHAR_SCALE, sy * CHAR_SCALE];
 };
+
+/**
+ * A vertical fade in `rgb`: transparent at the top, opaque at the bottom (1 x 64 px, cached). Stretched
+ * over a rect or through a transform it replaces a linear gradient fill (the WebGL drawing path has no
+ * gradients, and a cached image is cheaper on either path).
+ */
+const fadeCache = new Map<string, HTMLCanvasElement>();
+function vFade(rgb: string): HTMLCanvasElement {
+  let c = fadeCache.get(rgb);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.width = 1;
+    c.height = 64;
+    const g = c.getContext('2d')!;
+    const grad = g.createLinearGradient(0, 0, 0, 64);
+    grad.addColorStop(0, `rgba(${rgb},0)`);
+    grad.addColorStop(1, `rgba(${rgb},1)`);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 1, 64);
+    fadeCache.set(rgb, c);
+  }
+  return c;
+}
+
+/** A radial gradient disc baked once (stops: [offset, "r,g,b", alpha]), drawn with drawImage. */
+const discCache = new Map<string, HTMLCanvasElement>();
+function radialDisc(key: string, stops: Array<[number, string, number]>): HTMLCanvasElement {
+  let c = discCache.get(key);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d')!;
+    const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    for (const [o, rgb, a] of stops) grad.addColorStop(o, `rgba(${rgb},${a})`);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 128, 128);
+    discCache.set(key, c);
+  }
+  return c;
+}
 
 /**
  * A soft drop shadow under a rounded box (x, y, w, h, corner radius r; device px), looking like a
@@ -201,7 +243,43 @@ const WALK_SPEED = 4.2; // tiles per second
 const STEP_FRAMES = [1, 0, 2, 0] as const; // walk cycle
 const FRESH_BUBBLE_MS = 8000; // bubbles fade back after this long
 const MIN_ZOOM = 0.5; // 1 = whole office fits; below that you get space around it
+/** The outside view lays every deck out side by side, so it may need to zoom out further. */
+const MIN_ZOOM_OUTSIDE = 0.2;
 const NO_TOWERS: never[] = [];
+/** The highest frame rate drawn (see start()). */
+const FRAME_CAP_FPS = 60;
+const RACK_COLORS = ['88,224,122', '242,209,61', '58,167,224', '232,83,74'];
+
+/**
+ * A rack LED (2x2 art units, centred), baked once per colour (`null`: off) at 16 px per unit, leaning with
+ * the rack's front face like the live-drawn LED it replaces.
+ */
+const ledSprites = new Map<string, HTMLCanvasElement>();
+function ledSprite(rgb: string | null): HTMLCanvasElement {
+  const key = rgb ?? 'off';
+  let c = ledSprites.get(key);
+  if (!c) {
+    const R = 16;
+    c = document.createElement('canvas');
+    c.width = c.height = 2 * R;
+    const g = c.getContext('2d')!;
+    g.translate(R, R);
+    g.scale(R, R);
+    g.transform(1, 0, -SKEW, 1, 0, 0); // on the front face
+    const dot = (x: number, y: number, r: number, fill: string) => {
+      g.fillStyle = fill;
+      g.beginPath();
+      g.arc(x, y, r, 0, Math.PI * 2);
+      g.fill();
+    };
+    if (rgb) {
+      dot(0, 0, 0.42, `rgb(${rgb})`);
+      dot(-0.1, -0.1, 0.17, 'rgba(255,255,255,0.75)');
+    } else dot(0, 0, 0.4, 'rgba(16,20,28,0.85)');
+    ledSprites.set(key, c);
+  }
+  return c;
+}
 /** Back to front: by row, then along the row. */
 const byDepth = (a: { x: number; y: number }, b: { x: number; y: number }) => a.y - b.y || a.x - b.x;
 const MAX_ZOOM = 6;
@@ -413,16 +491,35 @@ export class OfficeRenderer {
   private deckSlide: number[] = [0];
   private deckReveal: number[] = [1];
   /** The running deck transition: start time, which decks were shown, where the camera was. */
-  private deckTrans: { t0: number; from: number[]; oldFocus: number; dir: 1 | -1; cam: [number, number, number] | null } | null = null;
+  private deckTrans: {
+    t0: number;
+    from: number[];
+    oldFocus: number;
+    dir: 1 | -1;
+    cam: [number, number, number] | null;
+  } | null = null;
   /** Each deck's bounding box of tiles on board. */
   private deckBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
   /** Upper decks' towers: drawn on the bottom deck, in the row of their front edge. */
-  private towers: Array<{ deck: number; x0: number; y0: number; x1: number; y1: number }> = [];
+  private towers: Array<{
+    upper: number;
+    lower: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    /** The superstructure's tiers, bottom first (one: a plain block). */
+    tiers: Array<{ x0: number; y0: number; x1: number; y1: number }>;
+  }> = [];
+  /** Project name -> its project deck (index into map.decks), and session id -> project name. */
+  private projectDeck = new Map<string, number>();
+  private sessionProject = new Map<string, string>();
   /** An offscreen canvas for drawing a deck that is fading in or out. */
   private fadeCanvas: HTMLCanvasElement | null = null;
   private fadeCtx: CanvasRenderingContext2D | null = null;
   /** Workers per row while drawing a deck, all workers by depth, and per deck (reused every frame). */
   private rowBuckets: Worker[][] = [];
+  private ledScratch: Array<{ cx: number; cy: number; c: string; on: boolean }> = [];
   private sortedWorkers: Worker[] = [];
   private deckWorkers: Worker[][] = [];
   private pokes = new Map<string, number>();
@@ -469,6 +566,7 @@ export class OfficeRenderer {
   private unreadReports = 0;
   /** Claude's questions waiting at the Manager's desk (shown on his name tag). */
   private openQuestions = 0;
+  private openApprovals = 0;
   /** Called when you walk out through the airlock (true) or come back in (false). */
   onPlayerAway?: (away: boolean) => void;
   /** You left the office through the airlock; remembered per browser. */
@@ -479,7 +577,25 @@ export class OfficeRenderer {
   /** Who you're close enough to talk to. */
   private nearbyId: string | null = null;
 
-  constructor(private readonly canvas: HTMLCanvasElement, layout?: LayoutId) {
+  /**
+   * `canvas`: the Canvas 2D layer on top (name tags, labels, highlights, snow; it also takes the pointer).
+   * `webgl`: draw the ship and everyone on it with PixiJS (WebGL) on a canvas of its own, put right under
+   * `canvas` (and removed again by stop()). Without it, or if WebGL can't start, everything is drawn on
+   * `canvas` with Canvas 2D.
+   */
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    layout?: LayoutId,
+    webgl = false,
+  ) {
+    let worldCanvas: HTMLCanvasElement | undefined;
+    if (webgl && canvas.parentElement) {
+      // its own canvas: a WebGL context is tied to its canvas, and a remount must not share (and lose) it
+      worldCanvas = document.createElement('canvas');
+      worldCanvas.className = 'world';
+      worldCanvas.setAttribute('aria-hidden', 'true');
+      canvas.parentElement.insertBefore(worldCanvas, canvas);
+    }
     this.map = loadMap(layout);
     this.fullView = this.map.decks.length > 1;
     this.deckAlpha = this.map.decks.map(() => 1);
@@ -492,11 +608,16 @@ export class OfficeRenderer {
           if (this.map.at(x, y) !== ' ') [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
       return x0 > x1 ? { x0: d.x0, y0: 0, x1: d.x1, y1: this.map.h - 1 } : { x0, y0, x1, y1 };
     });
+    this.layoutStack();
     this.towers = this.findTowers();
     // one set of baked layers per deck, cropped to its hull
-    this.layers = this.deckBoxes.map((b) => renderLayers(this.map, b));
-    // opaque: every frame starts with a solid fill, so the page compositor needn't blend the canvas
-    this.ctx = canvas.getContext('2d', { alpha: false })!;
+    // (project decks are baked when a project gets one: see syncProjectDecks)
+    this.layers = this.deckBoxes.map((b, i) => (this.map.decks[i].project ? (undefined as unknown as MapLayers) : renderLayers(this.map, b)));
+    // With a WebGL world under it, this layer is transparent; on its own it is opaque (every frame starts
+    // with a solid fill, so the page compositor needn't blend it).
+    this.overlay = canvas.getContext('2d', { alpha: !!worldCanvas })!;
+    this.ctx = this.overlay;
+    if (worldCanvas) void this.initGL(worldCanvas);
     this.animated = this.findAnimatedTiles();
     for (let y = 0; y < this.map.h; y++)
       for (let x = 0; x < this.map.w; x++) {
@@ -509,6 +630,7 @@ export class OfficeRenderer {
     [this.tcx, this.tcy] = [this.cx, this.cy];
     this.evening = this.isEvening();
     this.bossSeat = this.findBossSeat();
+    this.bossDir = this.bossFace;
     this.guardPost = this.findGuardPost();
     this.decor = new HolidayDecor(this.map, this.bossTiles());
     this.applyHoliday();
@@ -558,18 +680,72 @@ export class OfficeRenderer {
 
   start() {
     const loop = (t: number) => {
+      this.raf = requestAnimationFrame(loop);
+      // Frame pacing: at most FRAME_CAP_FPS. On a 120 Hz screen the GPU otherwise has 8.3 ms per frame,
+      // misses it, and frames drop unevenly (judder) though requestAnimationFrame keeps firing; a steady
+      // 60 gives it 16.7 ms and every frame lands. (The small slack keeps 60 Hz screens at every frame.)
+      // (With WebGL a frame costs ~5 ms, so it runs at the screen's own rate; the cap is for Canvas 2D.)
+      if (!this.gl && this.last && t - this.last < 1000 / FRAME_CAP_FPS - 2) return;
       const dt = this.last ? Math.min((t - this.last) / 1000, 0.1) : 0;
       this.last = t;
       this.update(dt);
       this.updateCamera(dt);
       this.draw(t);
-      this.raf = requestAnimationFrame(loop);
     };
     this.raf = requestAnimationFrame(loop);
   }
 
   stop() {
     cancelAnimationFrame(this.raf);
+    this.stopped = true;
+    if (this.gl) {
+      this.gl.app.destroy({ removeView: true }, { children: true });
+      this.gl = null;
+    }
+    this.worldCanvas?.remove();
+  }
+
+  // ---------- WebGL (PixiJS) ----------
+
+  /** The Canvas 2D overlay's context; `ctx` points here or at the WebGL adapter while drawing the world. */
+  private readonly overlay: CanvasRenderingContext2D;
+  /** PixiJS drawing the world, once started (null: Canvas 2D does everything). */
+  private gl: { app: Application; ctx: PixiCtx; canvas: HTMLCanvasElement } | null = null;
+  private stopped = false;
+
+  /** Is the world drawn with WebGL (true once PixiJS has started)? */
+  get webgl() {
+    return !!this.gl;
+  }
+
+  private worldCanvas?: HTMLCanvasElement;
+
+  private async initGL(worldCanvas: HTMLCanvasElement) {
+    this.worldCanvas = worldCanvas;
+    try {
+      const app = new Application();
+      await app.init({
+        canvas: worldCanvas,
+        width: Math.max(1, this.canvas.width),
+        height: Math.max(1, this.canvas.height),
+        background: '#0b1026',
+        antialias: true,
+        resolution: 1, // the canvases are sized in device pixels already (see resize)
+        autoDensity: false,
+        preference: 'webgl',
+        powerPreference: 'high-performance',
+        autoStart: false,
+        sharedTicker: false,
+      });
+      if (this.stopped) {
+        app.destroy({ removeView: true }, { children: true });
+        return;
+      }
+      this.gl = { app, ctx: new PixiCtx(), canvas: worldCanvas };
+      app.renderer.resize(Math.max(1, this.canvas.width), Math.max(1, this.canvas.height));
+    } catch (err) {
+      console.warn('[office] WebGL (PixiJS) could not start; drawing with Canvas 2D instead.', err);
+    }
   }
 
   /** Fit the canvas to its CSS box. */
@@ -577,6 +753,7 @@ export class OfficeRenderer {
     this.dpr = window.devicePixelRatio || 1;
     this.canvas.width = Math.round(cssW * this.dpr);
     this.canvas.height = Math.round(cssH * this.dpr);
+    this.gl?.app.renderer.resize(Math.max(1, this.canvas.width), Math.max(1, this.canvas.height));
     // zoom 1 fits the biggest deck, so every deck is drawn at the same size
     this.baseScale = Math.min(
       ...this.map.decks.map((_, i) => {
@@ -585,6 +762,13 @@ export class OfficeRenderer {
       }),
     );
     this.emitCamera(); // the deck buttons learn the starting view
+    // frame the outside view for the new size
+    if (this.fullView && !this.followId && !this.deckTrans) {
+      this.targetZoom = this.deckZoom();
+      [this.tcx, this.tcy] = this.homeCenter();
+      if (!this.sized) [this.zoom, this.cx, this.cy] = [this.targetZoom, this.tcx, this.tcy];
+    }
+    this.sized = true;
     // Allocate the fade canvas now (it's canvas-sized): creating it on the first deck change would cost a
     // long frame right as the animation starts.
     if (this.map.decks.length > 1) {
@@ -599,7 +783,13 @@ export class OfficeRenderer {
 
   setSelection(sel: Selection) {
     this.sel = sel;
+    // a room picked on the canvas: keep the exact one (a project deck's), not just its kind
+    const k = this.pickedRoomKey;
+    this.selRoomKey = sel.roomId && k && k.split('@')[0] === sel.roomId ? k : null;
   }
+  /** The room key of the last room picked on the canvas, and of the selected room (null: not picked there). */
+  private pickedRoomKey: RoomKey | null = null;
+  private selRoomKey: RoomKey | null = null;
 
   // ---------- camera ----------
 
@@ -659,8 +849,101 @@ export class OfficeRenderer {
   // slide off up or down); in the outside view (fullView) you see them all, upper decks on their towers.
 
   /** The ship's decks, left to right (one for a single-deck layout). */
-  get decks(): ReadonlyArray<{ id: string; label: string }> {
-    return this.map.decks;
+  get decks(): ReadonlyArray<{ id: string; label: string; index: number }> {
+    // the decks in use, top (highest) first, as the buttons list them
+    return this.map.decks
+      .map((d, index) => ({ id: d.id, label: d.label, index }))
+      .filter((d) => this.deckActive(d.index))
+      .sort((a, b) => this.deckZ(b.index) - this.deckZ(a.index) || a.index - b.index);
+  }
+
+  /** Decks that exist right now: the ship's own, and project decks a project has been given. */
+  private deckActive(i: number) {
+    const d = this.map.decks[i];
+    if (!d?.project) return !!d;
+    for (const k of this.projectDeck.values()) if (k === i) return true;
+    return false;
+  }
+
+  /** Decks to draw this frame, bottom first: those in use, plus a freed one while it fades away. */
+  private decksToDraw() {
+    return this.map.decks
+      .map((_, i) => i)
+      .filter((i) => this.layers[i] && (this.deckActive(i) || this.deckAlpha[i] > 0.01))
+      .sort((a, b) => this.deckZ(a) - this.deckZ(b) || a - b);
+  }
+
+  /** Decks in use, bottom first (the drawing order: upper decks cover what's below them). */
+  private activeDecksBottomUp() {
+    return this.map.decks
+      .map((_, i) => i)
+      .filter((i) => this.deckActive(i))
+      .sort((a, b) => this.deckZ(a) - this.deckZ(b) || a - b);
+  }
+
+  /**
+   * Give projects with sessions aboard a project deck (first come, first served, while there are free
+   * ones) and free the decks of projects that have nobody aboard any more. A new deck is baked and, in
+   * the outside view, builds in with the scan; its label becomes the project's name.
+   */
+  private syncProjectDecks(sessions: SessionState[]) {
+    const slots = this.map.decks.map((d, i) => (d.project ? i : -1)).filter((i) => i >= 0);
+    if (!slots.length) return;
+    const live = new Set(sessions.map((s) => s.project));
+    let changed = false;
+    let freedView = false;
+    // free decks nobody uses: no live session of the project, and its workers have all left
+    for (const [project, deck] of this.projectDeck) {
+      if (live.has(project)) continue;
+      const busy = [...this.workers.values()].some((w) => this.deckOf(w) === deck);
+      if (busy) continue;
+      this.changeView(() => {
+        this.projectDeck.delete(project);
+        if (!this.fullView && this.viewDeck === deck) {
+          this.viewDeck = 0;
+          freedView = true;
+        }
+      });
+      this.map.decks[deck].label = `Project deck ${slots.indexOf(deck) + 1}`;
+      changed = true;
+    }
+    for (const s of sessions) {
+      if (this.projectDeck.has(s.project)) continue;
+      const used = new Set(this.projectDeck.values());
+      const free = slots.find((i) => !used.has(i));
+      if (free === undefined) break; // all taken: this project works on the Main Deck
+      this.layers[free] ??= renderLayers(this.map, this.deckBoxes[free]);
+      this.map.decks[free].label = shorten(s.project, 22);
+      this.changeView(() => this.projectDeck.set(s.project, free));
+      changed = true;
+    }
+    if (changed) {
+      this.layoutStack(); // re-hang the levels (before the towers: they follow the stack)
+      this.towers = this.findTowers();
+      // the turbolift's deck choice may be out of date (a deck freed or renamed): ask again on the next step
+      this.closeLiftChoice();
+      // frame the view again: the whole ship grew or shrank, or the deck on view was freed
+      if (!this.followId && (this.fullView || freedView)) {
+        this.targetZoom = this.deckZoom();
+        [this.tcx, this.tcy] = this.homeCenter();
+      }
+      this.lastCamera = null; // the deck buttons change
+      this.emitCamera();
+    }
+  }
+  /** A worker left a project deck: see whether it can be freed (in the next update). */
+  private deckSyncDue = false;
+
+  /**
+   * Where a worker of session `sid` does its work in `room`: its project deck's room when the project
+   * has a deck and the deck has that room, else the Main Deck room.
+   */
+  private placeKey(room: RoomId, sid: string): RoomKey {
+    const project = this.sessionProject.get(sid);
+    const deck = project === undefined ? undefined : this.projectDeck.get(project);
+    if (deck === undefined) return room;
+    const key = deckRoomKey(room, deck);
+    return this.map.spots[key] ? key : room;
   }
 
   get isFullView() {
@@ -678,41 +961,318 @@ export class OfficeRenderer {
   private deckOffset(i: number, slide = true): [number, number] {
     const d = this.map.decks[i];
     const [dx, dy, z0] = d.stack ?? [0, 0, 0];
-    const z = z0 + (slide ? this.deckSlide[i] ?? 0 : 0);
+    // rising / sinking away in a transition, and lifted off a level you point at (drawing only)
+    const drift = slide ? (this.deckSlide[i] ?? 0) + (this.peek[i] ?? 0) : 0;
     const T = this.map.tileSize;
-    return iso(dx * T + leanU(z), dy * T + leanV(z));
+    // the deck's place in the stacked model of the ship
+    return iso(dx * T + leanU(z0 + drift), dy * T + leanV(z0 + drift));
+  }
+
+  // ---------- the outside view: the ship as a cutaway ----------
+  //
+  // From outside you see the whole ship as one model: the bridge on its tower on top, the Main Deck, and
+  // the project decks hanging below it as lower levels, centred under the hull and joined to it by a glass
+  // hull with lit struts. Upper decks are drawn see-through (X-ray) so the levels below and their crew show;
+  // point at a deck to see it solid (the others dim), click it to go inside. Each deck has a name plate.
+
+  /** Name plates drawn this frame (device px), for clicks. */
+  private deckPlates: Array<{ deck: number; x: number; y: number; w: number; h: number }> = [];
+  /** How visible the name plates are (they belong to the outside view), eased. */
+  private plateFade = 0;
+  /** Height (art units) between one level and the next one down: just above the walls of the one below. */
+  private static readonly LEVEL_GAP = 30;
+  /** How far the decks above a level you point at lift, to let you look into it (art units of height). */
+  private static readonly PEEK_LIFT = 150;
+  /** Each deck's current lift for the peek (eased), drawn only (the camera ignores it). */
+  private peek: number[] = [];
+
+  /** Ease the peek: in the outside view the decks above the one you point at lift off it. */
+  private updatePeek(dt: number) {
+    const k = Math.min(1, dt * 9);
+    const hz = this.hoverDeck !== null && this.fullView ? this.deckZ(this.hoverDeck) : null;
+    this.map.decks.forEach((_, i) => {
+      const target = hz !== null && this.deckZ(i) > hz ? OfficeRenderer.PEEK_LIFT : 0;
+      const p = this.peek[i] ?? 0;
+      const n = p + (target - p) * k;
+      this.peek[i] = Math.abs(n - target) < 0.2 ? target : n;
+    });
+  }
+
+  /**
+   * Hang the project decks in use under the Main Deck: centred on the hull (slightly forward, so each level
+   * shows a little more of itself), one LEVEL_GAP lower per level, closest first. Sets their `stack`.
+   */
+  private layoutStack() {
+    const T = this.map.tileSize;
+    const main = this.deckBoxes[0];
+    const [mcx, mcy] = [(main.x0 + main.x1 + 1) / 2, (main.y0 + main.y1 + 1) / 2];
+    void T;
+    // Collapsed, like the real ship: each level sits right under the one above (a deck's height apart),
+    // centred under the hull. Pointing at a level opens the stack above it a little (see peek); clicking
+    // opens it all the way and goes inside.
+    let level = 0;
+    this.map.decks.forEach((d, i) => {
+      if (!d.project || !this.deckActive(i)) return;
+      level++;
+      const b = this.deckBoxes[i];
+      const [cx, cy] = [(b.x0 + b.x1 + 1) / 2, (b.y0 + b.y1 + 1) / 2];
+      d.stack = [Math.round(mcx - cx), Math.round(mcy - cy), -level * OfficeRenderer.LEVEL_GAP];
+    });
+  }
+
+  /**
+   * The X-ray in the outside view: how opaque each deck is drawn (1 inside). Decks with others below are
+   * see-through; pointing at a deck shows it solid and dims the rest.
+   */
+  private xray(i: number) {
+    if (!this.fullView || this.map.decks.length < 2) return 1;
+    // the levels hang clear of each other, so nothing needs to be see-through; the one you point at stands
+    // out while the rest dims
+    return this.hoverDeck !== null && this.hoverDeck !== i ? 0.5 : 1;
+  }
+
+  /**
+   * The glass hull between a project deck and the level above it: see-through side panels and lit
+   * corner struts, from the deck's floor up to the level above (drawn in the deck's own pass).
+   */
+  private drawGlassHull(deck: number) {
+    const d = this.map.decks[deck];
+    if (!d.project) return;
+    const z = this.deckZ(deck) + (this.deckSlide[deck] ?? 0) + (this.peek[deck] ?? 0);
+    const above = this.activeDecksBottomUp().filter((j) => this.deckZ(j) > this.deckZ(deck)).sort((a, b) => this.deckZ(a) - this.deckZ(b))[0];
+    if (above === undefined) return;
+    const rise = this.deckZ(above) + (this.deckSlide[above] ?? 0) + (this.peek[above] ?? 0) - z;
+    if (rise <= 0) return;
+    const a = Math.min(this.deckAlpha[deck], this.deckAlpha[above]) * (this.fullView ? 1 : 0.35);
+    if (a <= 0.02) return;
+    const { ctx } = this;
+    const b = this.deckBoxes[deck];
+    const x = this.px(b.x0);
+    const y = this.py(b.y0);
+    const w = this.px(b.x1 + 1) - x;
+    const h = this.py(b.y1 + 1) - y;
+    const dx = leanU(rise * this.scale);
+    const dy = leanV(rise * this.scale);
+    this.planMode();
+    ctx.save();
+    ctx.globalAlpha = a;
+    // the visible panels (front, right) as faint glass
+    const face = (pts: Array<[number, number]>) => {
+      ctx.beginPath();
+      pts.forEach(([px, py], j) => (j ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+      ctx.closePath();
+      ctx.fill();
+    };
+    ctx.fillStyle = 'rgba(79,170,255,0.07)';
+    face([[x, y + h], [x + w, y + h], [x + w + dx, y + h + dy], [x + dx, y + h + dy]]);
+    face([[x + w, y], [x + w, y + h], [x + w + dx, y + h + dy], [x + w + dx, y + dy]]);
+    // struts at the corners and the rim at the top, lit
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = 'rgba(79,240,255,0.55)';
+    ctx.lineWidth = Math.max(1, 0.35 * this.scale);
+    ctx.beginPath();
+    for (const [cx, cy] of [[x, y + h], [x + w, y + h], [x + w, y], [x, y]] as Array<[number, number]>) {
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + dx, cy + dy);
+    }
+    ctx.moveTo(x + dx, y + h + dy);
+    ctx.lineTo(x + w + dx, y + h + dy);
+    ctx.lineTo(x + w + dx, y + dy);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /**
+   * Where a deck's plate leader ends: the corner of its hull that is leftmost on screen (a tile on board,
+   * not the corner of its bounding box, which is open space on a round hull like the Falcon's). Cached.
+   */
+  private plateAnchor(i: number): [number, number] {
+    const hit = this.plateAnchors.get(i);
+    if (hit) return hit;
+    const b = this.deckBoxes[i];
+    let best: [number, number] = [b.x0, b.y1 + 1];
+    let bx = Infinity;
+    for (let y = b.y0; y <= b.y1; y++)
+      for (let x = b.x0; x <= b.x1; x++) {
+        if (this.map.at(x, y) === ' ') continue;
+        // the tile's bottom-left corner on screen
+        const [sx] = iso(x * 16, (y + 1) * 16);
+        if (sx < bx) [bx, best] = [sx, [x, y + 1]];
+      }
+    this.plateAnchors.set(i, best);
+    return best;
+  }
+  private plateAnchors = new Map<number, [number, number]>();
+
+  /** Name plates over the decks in the outside view: the deck's name and how many are aboard. */
+  private drawDeckPlates() {
+    this.deckPlates = [];
+    const a = this.plateFade;
+    if (a < 0.05 || this.map.decks.length < 2) return;
+    const { ctx } = this;
+    const fs = this.textSize(4.6, 11, 16);
+    const crew = new Map<number, number>();
+    for (const w of this.workers.values()) if (!isNpc(w.id) && !w.leaving) crew.set(this.deckOf(w), (crew.get(this.deckOf(w)) ?? 0) + 1);
+    // One tidy column of plates down the left edge, top deck first, each level's plate level with its
+    // deck's left corner (pushed down only to keep them from overlapping), a thin leader to the corner.
+    const h = fs * 1.9;
+    const gap = 6 * this.dpr;
+    const x0 = 14 * this.dpr;
+    // (laid out from the collapsed ship, without the peek lift, so a plate doesn't move away from the
+    // pointer while its deck opens)
+    const peek = this.peek;
+    this.peek = [];
+    const items = this.decksToDraw().map((i) => {
+      const [ax, ay] = this.plateAnchor(i);
+      let corner: [number, number] = [0, 0];
+      this.withDeck(i, () => (corner = this.worldScreen(ax, ay, 0)));
+      return { i, corner };
+    });
+    this.peek = peek;
+    // top deck first (the bridge, the main deck, then the levels below in order)
+    items.sort((p, q) => this.deckZ(q.i) - this.deckZ(p.i) || p.i - q.i);
+    let nextY = 6 * this.dpr;
+    this.screenMode();
+    for (const { i, corner } of items) {
+      const n = crew.get(i) ?? 0;
+      const d = this.map.decks[i];
+      const text = `${d.project ? '🛰 ' : ''}${d.label}`;
+      const sub = n ? ` · ${n} aboard` : '';
+      ctx.font = this.font(fs, 700);
+      const tw = textWidth(ctx, text);
+      ctx.font = this.font(fs * 0.85, 500);
+      const sw = sub ? textWidth(ctx, sub) : 0;
+      const w = tw + sw + fs * 1.4;
+      const px = x0;
+      const py = Math.min(this.canvas.height - h - 6 * this.dpr, Math.max(nextY, corner[1] - h / 2));
+      nextY = py + h + gap;
+      // the leader: out from the plate, then to the deck's corner
+      ctx.globalAlpha = this.deckAlpha[i] * a * 0.55;
+      ctx.strokeStyle = 'rgba(79,240,255,0.8)';
+      ctx.lineWidth = Math.max(1, this.dpr);
+      ctx.beginPath();
+      const ly = py + h / 2;
+      const elbow = Math.max(px + w + 8 * this.dpr, corner[0] - 18 * this.dpr);
+      ctx.moveTo(px + w, ly);
+      ctx.lineTo(elbow, ly);
+      ctx.lineTo(corner[0], corner[1]);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(79,240,255,0.9)';
+      ctx.beginPath();
+      ctx.arc(corner[0], corner[1], 2 * this.dpr, 0, Math.PI * 2);
+      ctx.fill();
+      const hover = this.hoverDeck === i;
+      ctx.globalAlpha = this.deckAlpha[i] * a;
+      pillShadow(ctx, px, py + 1.5 * this.dpr, w, h, 6 * this.dpr, 0.35);
+      ctx.fillStyle = hover ? 'rgba(18,58,80,0.95)' : 'rgba(14,18,32,0.85)';
+      ctx.beginPath();
+      ctx.roundRect(px, py, w, h, h / 2);
+      ctx.fill();
+      ctx.strokeStyle = hover ? '#4ff0ff' : 'rgba(79,240,255,0.35)';
+      ctx.lineWidth = Math.max(1, this.dpr);
+      ctx.stroke();
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#eef2fb';
+      ctx.font = this.font(fs, 700);
+      ctx.fillText(text, px + fs * 0.7, py + h / 2 + 0.5);
+      if (sub) {
+        ctx.fillStyle = '#8f9bc4';
+        ctx.font = this.font(fs * 0.85, 500);
+        ctx.fillText(sub, px + fs * 0.7 + tw, py + h / 2 + 0.5);
+      }
+      ctx.globalAlpha = 1;
+      this.deckPlates.push({ deck: i, x: px, y: py, w, h });
+    }
+  }
+
+  /** In the outside view, the deck under the pointer (its plate, or anywhere on it), else null. */
+  pickDeck(clientX: number, clientY: number): number | null {
+    if (!this.fullView || this.map.decks.length < 2) return null;
+    const [x, y] = this.toCanvas(clientX, clientY);
+    for (const p of this.deckPlates) if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) return p.deck;
+    const T = this.map.tileSize;
+    for (const i of [...this.decksToDraw()].reverse()) {
+      const [dx, dy] = this.deckOffset(i);
+      const [u, v] = unIso((x - this.ox) / this.scale - dx, (y - this.oy) / this.scale - dy);
+      const [tx, ty] = [Math.floor(u / T), Math.floor(v / T)];
+      const b = this.deckBoxes[i];
+      if (tx >= b.x0 && tx <= b.x1 && ty >= b.y0 && ty <= b.y1 && this.map.at(tx, ty) !== ' ') return i;
+    }
+    return null;
+  }
+
+  /** Has the canvas been sized once (the first fit is immediate, later ones glide)? */
+  private sized = false;
+
+  /** The deck under the pointer in the outside view (its plate lights up). */
+  private hoverDeck: number | null = null;
+
+  /** Hover in the outside view: which deck's plate to light up. */
+  setHoverDeck(deck: number | null) {
+    this.hoverDeck = deck;
   }
 
   /** Each raised deck stands on a tower: its hull's footprint (inset a tile), in bottom-deck tiles. */
+  /**
+   * The hull between stacked decks: every deck in use stands on the nearest deck in use below it, on a
+   * block filling the overlap of their hulls (inset a tile), in the lower deck's tiles. (The bridge's tower
+   * on the Main Deck; the Main Deck on the project decks hanging below it.)
+   */
   private findTowers() {
     const out: typeof this.towers = [];
-    this.map.decks.forEach((d, i) => {
-      const [dx, dy, z] = d.stack ?? [0, 0, 0];
-      if (i === 0 || z <= 0) return;
-      let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
-      for (let y = 0; y < this.map.h; y++)
-        for (let x = d.x0; x <= d.x1; x++)
-          if (this.map.at(x, y) !== ' ') [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
-      if (x0 > x1) return;
-      out.push({ deck: i, x0: x0 + dx + 1, y0: y0 + dy + 1, x1: x1 + dx - 1, y1: y1 + dy - 1 });
-    });
+    const stackOf = (i: number) => this.map.decks[i].stack ?? [0, 0, 0];
+    // (project decks hang in a glass hull instead: see drawGlassHull)
+    const active = this.map.decks.map((_, i) => i).filter((i) => this.deckActive(i) && !this.map.decks[i].project);
+    for (const up of active) {
+      const [ux, uy, uz] = stackOf(up);
+      const ft = this.map.decks[up].tower;
+      // an explicit tower footprint is the column itself (no inset); the stepped tiers spread out below it
+      const ub = ft ? { x0: ft[0] - 1, y0: ft[1] - 1, x1: ft[2] + 1, y1: ft[3] + 1 } : this.deckBoxes[up];
+      // in the ship model's tiles (the Main Deck's grid)
+      const U = { x0: ub.x0 + ux, y0: ub.y0 + uy, x1: ub.x1 + ux, y1: ub.y1 + uy };
+      let best: { low: number; z: number } | null = null;
+      for (const low of active) {
+        const [lx, ly, lz] = stackOf(low);
+        if (lz >= uz || (best && lz <= best.z)) continue;
+        const lb = this.deckBoxes[low];
+        const overlaps = lb.x0 + lx <= U.x1 && lb.x1 + lx >= U.x0 && lb.y0 + ly <= U.y1 && lb.y1 + ly >= U.y0;
+        if (overlaps) best = { low, z: lz };
+      }
+      if (!best) continue;
+      const [lx, ly] = stackOf(best.low);
+      const lb = this.deckBoxes[best.low];
+      const t = {
+        x0: Math.max(U.x0, lb.x0 + lx) - lx + 1, y0: Math.max(U.y0, lb.y0 + ly) - ly + 1,
+        x1: Math.min(U.x1, lb.x1 + lx) - lx - 1, y1: Math.min(U.y1, lb.y1 + ly) - ly - 1,
+      };
+      if (t.x0 > t.x1 || t.y0 > t.y1) continue;
+      // A tower with its own footprint stands on a stepped superstructure (the Star Destroyer's ziggurat):
+      // each tier down reaches further forward and out to the sides, clamped to the lower deck's hull.
+      const tiers: Array<{ x0: number; y0: number; x1: number; y1: number }> = [];
+      const TIERS = ft ? 3 : 1;
+      for (let k = 0; k < TIERS; k++) {
+        const e = TIERS - 1 - k;
+        tiers.push({
+          x0: Math.max(lb.x0 + 1, t.x0 - Math.ceil(e / 2)), y0: Math.max(lb.y0 + 1, t.y0 - e),
+          x1: Math.min(lb.x1 - 1, t.x1 + 2 * e), y1: Math.min(lb.y1 - 1, t.y1 + e),
+        });
+      }
+      // (drawn in the row of the bottom tier's front edge, so the rows in front of it still cover it)
+      out.push({ upper: up, lower: best.low, ...tiers[0], tiers });
+    }
     return out;
   }
 
-  /** A raised deck's tower: a hull block from the deck below up to the underside of the deck. */
+  /** The hull block between two stacked decks, drawn on the lower one up to the underside of the upper. */
   private drawTower(tw: (typeof this.towers)[number]) {
-    const a = this.deckAlpha[tw.deck];
+    // (the blocks only belong to the stacked model: they fade as the decks fly apart going outside)
+    const a = Math.min(this.deckAlpha[tw.upper], this.deckAlpha[tw.lower]);
     if (a <= 0.01) return;
     const { ctx } = this;
-    const [, , z0] = this.map.decks[tw.deck].stack ?? [0, 0, 0];
-    // the tower grows and shrinks with its deck's drift, so the deck stays on top of it
-    const rise = Math.max(0, z0 + (this.deckSlide[tw.deck] ?? 0) - 1);
-    const x = this.px(tw.x0);
-    const y = this.py(tw.y0);
-    const w = this.px(tw.x1 + 1) - x;
-    const h = this.py(tw.y1 + 1) - y;
-    const dx = leanU(rise * this.scale);
-    const dy = leanV(rise * this.scale);
+    const z = (i: number) => (this.map.decks[i].stack?.[2] ?? 0) + (this.deckSlide[i] ?? 0) + (this.peek[i] ?? 0);
+    // the block grows and shrinks with the decks' drift, so the upper deck stays on top of it
+    const rise = Math.max(0, z(tw.upper) - z(tw.lower) - 1);
     this.planMode();
     ctx.save();
     ctx.globalAlpha = a;
@@ -725,25 +1285,105 @@ export class OfficeRenderer {
       ctx.fillStyle = fill;
       ctx.fill();
     };
-    face([[x, y], [x, y + h], [x + dx, y + h + dy], [x + dx, y + dy]], '#2c3039');
-    face([[x, y + h], [x + w, y + h], [x + w + dx, y + h + dy], [x + dx, y + h + dy]], '#4a505c');
-    face([[x + w, y], [x + w, y + h], [x + w + dx, y + h + dy], [x + w + dx, y + dy]], '#363b45');
-    // hull plating seams and a row of lit ports along the front
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-    ctx.lineWidth = 0.6 * this.scale;
-    for (let k = 1; k < 4; k++) {
-      const f = k / 4;
+    const T = this.map.tileSize * this.scale;
+    const n = tw.tiers.length;
+    tw.tiers.forEach((tier, k) => {
+      const x = this.px(tier.x0);
+      const y = this.py(tier.y0);
+      const w = this.px(tier.x1 + 1) - x;
+      const h = this.py(tier.y1 + 1) - y;
+      // this tier runs from height zA to zB (the top tier up to the deck above)
+      const ax = leanU(((rise * k) / n) * this.scale);
+      const ay = leanV(((rise * k) / n) * this.scale);
+      const bx = leanU(((rise * (k + 1)) / n) * this.scale);
+      const by = leanV(((rise * (k + 1)) / n) * this.scale);
+      face([[x + ax, y + ay], [x + ax, y + h + ay], [x + bx, y + h + by], [x + bx, y + by]], '#2c3039');
+      face([[x + ax, y + h + ay], [x + w + ax, y + h + ay], [x + w + bx, y + h + by], [x + bx, y + h + by]], '#4a505c');
+      face([[x + w + ax, y + ay], [x + w + ax, y + h + ay], [x + w + bx, y + h + by], [x + w + bx, y + by]], '#363b45');
+      // a terrace: the tier's roof, where the next tier up steps back
+      if (k < n - 1) face([[x + bx, y + by], [x + w + bx, y + by], [x + w + bx, y + h + by], [x + bx, y + h + by]], '#575e6b');
+      // hull plating seams and a row of lit ports along the front
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.lineWidth = 0.6 * this.scale;
+      const seams = n > 1 ? 2 : 4;
+      for (let s = 1; s < seams; s++) {
+        const f = s / seams;
+        const sx = ax + (bx - ax) * f;
+        const sy = ay + (by - ay) * f;
+        ctx.beginPath();
+        ctx.moveTo(x + sx, y + h + sy);
+        ctx.lineTo(x + w + sx, y + h + sy);
+        ctx.lineTo(x + w + sx, y + sy);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(150,230,255,0.75)';
+      const f = 0.62;
+      const px = ax + (bx - ax) * f;
+      const py = ay + (by - ay) * f;
+      for (let tx = 0.6; tx < tier.x1 - tier.x0 + 1; tx += 1.4) ctx.fillRect(x + tx * T + px, y + h + py - 0.6 * this.scale, 0.7 * T, 1.2 * this.scale);
+    });
+    ctx.restore();
+  }
+
+  /**
+   * The outside of the ship, seen from outside only: the shield-generator domes on the bridge tower's
+   * roof and the thrusters glowing at the stern (a deck's `domes` and `engines`).
+   */
+  private drawExterior(deck: number, t: number) {
+    const d = this.map.decks[deck];
+    if (!d.domes && !d.engines) return;
+    const a = this.plateFade * this.deckAlpha[deck] * this.xray(deck);
+    if (a < 0.02) return;
+    const { ctx } = this;
+    const s = this.scale;
+    const T = this.map.tileSize;
+    this.screenMode();
+    ctx.save();
+    ctx.globalAlpha = a;
+    for (const [x, y, r] of d.domes ?? []) {
+      // on a short mast above the roof (the walls' height), a sphere
+      const rad = r * T * s;
+      const [bx, by] = this.worldScreen(x, y, WALL_RISE);
+      const [cx, cy] = this.worldScreen(x, y, WALL_RISE + 4 + r * T);
+      ctx.fillStyle = '#3a3f49';
+      ctx.fillRect(bx - 1.2 * s, cy, 2.4 * s, by - cy);
       ctx.beginPath();
-      ctx.moveTo(x + dx * f, y + h + dy * f);
-      ctx.lineTo(x + w + dx * f, y + h + dy * f);
-      ctx.lineTo(x + w + dx * f, y + dy * f);
+      ctx.ellipse(bx, by, rad * 0.55, rad * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#7b818d';
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+      // shading: the lit upper left, the shadowed lower right, a band round the middle
+      ctx.fillStyle = '#a9afba';
+      ctx.beginPath();
+      ctx.arc(cx - rad * 0.22, cy - rad * 0.22, rad * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#c9ced8';
+      ctx.beginPath();
+      ctx.arc(cx - rad * 0.38, cy - rad * 0.4, rad * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(30,34,42,0.55)';
+      ctx.lineWidth = Math.max(1, 0.6 * s);
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rad, rad * 0.22, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    ctx.fillStyle = 'rgba(150,230,255,0.75)';
-    const T = this.map.tileSize * this.scale;
-    for (let tx = 0.6; tx < tw.x1 - tw.x0 + 1; tx += 1.4) {
-      const f = 0.62;
-      ctx.fillRect(x + tx * T + dx * f, y + h + dy * f - 0.6 * this.scale, 0.7 * T, 1.2 * this.scale);
+    if (d.engines?.length) {
+      const b = this.deckBoxes[deck];
+      ctx.globalCompositeOperation = 'lighter';
+      d.engines.forEach(([y, r], i) => {
+        // just aft of the stern plating, halfway up the hull
+        const flick = 0.85 + 0.15 * Math.sin(t / 90 + i * 1.7);
+        const [cx, cy] = this.worldScreen(b.x0 - 0.15, y, 6);
+        const rad = r * T * s;
+        for (const [k, rgb, al] of [[1.9, '60,140,255', 0.1], [1.35, '90,180,255', 0.25], [1, '170,220,255', 0.55], [0.55, '235,248,255', 0.9]] as const) {
+          ctx.fillStyle = `rgba(${rgb},${al * flick})`;
+          ctx.beginPath();
+          ctx.ellipse(cx - rad * (k - 0.55) * 0.5, cy + rad * (k - 0.55) * 0.12, rad * k * 0.62, rad * k, -0.45, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
     }
     ctx.restore();
   }
@@ -771,7 +1411,7 @@ export class OfficeRenderer {
   /** What the camera may look at: the deck on view, or the whole ship from outside. */
   private viewBounds() {
     if (!this.fullView) return this.deckBounds(this.viewDeck);
-    const all = this.map.decks.map((_, i) => this.deckBounds(i));
+    const all = this.activeDecksBottomUp().map((i) => this.deckBounds(i));
     return {
       x0: Math.min(...all.map((b) => b.x0)), x1: Math.max(...all.map((b) => b.x1)),
       y0: Math.min(...all.map((b) => b.y0)), y1: Math.max(...all.map((b) => b.y1)),
@@ -780,7 +1420,7 @@ export class OfficeRenderer {
 
   /** Look at one deck from inside (stops following; frames the deck). */
   setDeck(i: number) {
-    if (i < 0 || i >= this.map.decks.length) return;
+    if (!this.deckActive(i)) return;
     this.follow(null);
     this.switchDeck(i);
     this.targetZoom = this.deckZoom();
@@ -793,10 +1433,9 @@ export class OfficeRenderer {
    * deck and down to the bottom one; up from the top deck goes back outside.
    */
   stepDeck(dir: 1 | -1) {
-    const n = this.map.decks.length;
+    const order = this.activeDecksBottomUp(); // bottom to top
+    const n = order.length;
     if (n < 2) return;
-    const z = (i: number) => this.map.decks[i].stack?.[2] ?? 0;
-    const order = this.map.decks.map((_, i) => i).sort((a, b) => z(a) - z(b) || a - b); // bottom to top
     if (this.fullView) return this.setDeck(order[dir > 0 ? n - 1 : 0]);
     const at = order.indexOf(this.viewDeck) + dir;
     if (at >= n) return this.setFullView();
@@ -819,7 +1458,7 @@ export class OfficeRenderer {
   private deckZoom() {
     const b = this.viewBounds();
     const z = Math.min(this.canvas.width / ((b.x1 - b.x0) * this.baseScale), this.canvas.height / ((b.y1 - b.y0) * this.baseScale));
-    if (this.fullView) return Math.max(MIN_ZOOM, Math.min(1, z * 0.95));
+    if (this.fullView) return Math.max(MIN_ZOOM_OUTSIDE, Math.min(1, z * 0.94));
     return Math.max(1, Math.min(MAX_ZOOM, z > 1.05 ? z * 0.8 : 1));
   }
 
@@ -843,7 +1482,7 @@ export class OfficeRenderer {
 
   /** Is deck i shown in the current view? */
   private deckVisible(i: number) {
-    return this.fullView || i === this.viewDeck ? 1 : 0;
+    return (this.fullView && this.deckActive(i)) || (!this.fullView && i === this.viewDeck) ? 1 : 0;
   }
 
   private deckZ(i: number) {
@@ -852,7 +1491,7 @@ export class OfficeRenderer {
 
   /** Height the camera looks at: the deck on view, or above the whole ship from outside. */
   private focusZ() {
-    return this.fullView ? Math.max(...this.map.decks.map((_, i) => this.deckZ(i))) + 60 : this.deckZ(this.viewDeck);
+    return this.fullView ? Math.max(...this.activeDecksBottomUp().map((i) => this.deckZ(i))) + 60 : this.deckZ(this.viewDeck);
   }
 
   /** Apply a view change (`fn`) and start the transition if what's shown changes. */
@@ -968,17 +1607,14 @@ export class OfficeRenderer {
     this.planMode();
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const g = ctx.createLinearGradient(0, y, 0, y + dy);
-    g.addColorStop(0, `rgba(79,240,255,${0.45 * fade})`);
-    g.addColorStop(1, 'rgba(79,240,255,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(x0, y);
-    ctx.lineTo(x1, y);
-    ctx.lineTo(x1 + dx, y + dy);
-    ctx.lineTo(x0 + dx, y + dy);
-    ctx.closePath();
-    ctx.fill();
+    // the curtain: a vertical fade stretched over the parallelogram from the line (bright) up to its top
+    // edge (clear), through a transform from the fade image's unit square
+    ctx.save();
+    ctx.transform(x1 - x0, 0, -dx, -dy, x0 + dx, y + dy);
+    ctx.globalAlpha = 0.45 * fade;
+    ctx.drawImage(vFade('79,240,255'), 0, 0, 1, 1);
+    ctx.restore();
+    ctx.globalAlpha = 1;
     // the glow: wide faint strokes under a bright core, added up ('lighter'), instead of shadowBlur (a
     // blur pass over the whole deck-wide line every frame)
     ctx.beginPath();
@@ -1032,6 +1668,8 @@ export class OfficeRenderer {
     }
     const now = performance.now();
     this.updateDeckTransition(now);
+    this.plateFade += ((this.fullView ? 1 : 0) - this.plateFade) * Math.min(1, dt * 5);
+    this.updatePeek(dt);
     if (!this.transitionCamera(now)) {
       const k = Math.min(1, dt * 10);
       this.zoom += (this.targetZoom - this.zoom) * k;
@@ -1052,7 +1690,7 @@ export class OfficeRenderer {
 
   /** Zoom by `factor`, keeping the point under the cursor fixed (or the view center). */
   zoomBy(factor: number, clientX?: number, clientY?: number) {
-    const nz = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, this.targetZoom * factor));
+    const nz = Math.max(this.fullView ? MIN_ZOOM_OUTSIDE : MIN_ZOOM, Math.min(MAX_ZOOM, this.targetZoom * factor));
     let [ax, ay] = [this.canvas.width / 2, this.canvas.height / 2];
     if (clientX !== undefined && clientY !== undefined && !this.followId) [ax, ay] = this.toCanvas(clientX, clientY);
     // map point under the anchor, using the camera we're heading to
@@ -1086,10 +1724,11 @@ export class OfficeRenderer {
 
   focusRoom(id: RoomId) {
     this.follow(null);
-    const deck = this.map.deckOfRoom(id);
+    const key = this.roomToShow(id);
+    const deck = this.map.deckOfRoom(key);
     this.switchDeck(deck);
     const T = this.map.tileSize;
-    const [x0, y0, x1, y1] = this.map.rooms[id].rect;
+    const [x0, y0, x1, y1] = this.map.rooms[key].rect;
     // the room's floor on screen, plus its back walls rising above it (in its deck's place in the ship)
     const [ox, oy] = this.deckOffset(deck, false);
     const r = this.screenBounds(x0 * T, y0 * T, (x1 + 1) * T, (y1 + 1) * T, WALL_RISE);
@@ -1098,6 +1737,26 @@ export class OfficeRenderer {
     this.targetZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
     [this.tcx, this.tcy] = this.clampCenter((left + right) / 2, (top + bottom) / 2, this.targetZoom);
     this.emitCamera();
+  }
+
+  /**
+   * Which room to show for a RoomId: the main deck's own, or, when only the project decks have that room,
+   * the one on the project deck with the most people in it (the first deck in use when it's empty everywhere).
+   */
+  private roomToShow(id: RoomId): RoomKey {
+    if (this.selRoomKey && this.selRoomKey.split('@')[0] === id) return this.selRoomKey; // the one you clicked
+    if (this.pickedRoomKey && this.pickedRoomKey.split('@')[0] === id) return this.pickedRoomKey; // or just picked
+    if (!this.map.isAlias(id)) return id;
+    let best: RoomKey | null = null;
+    let most = -1;
+    for (const deck of this.activeDecksBottomUp().reverse()) {
+      const key = deckRoomKey(id, deck);
+      if (!this.map.rooms[key] || this.map.isAlias(key)) continue;
+      let n = 0;
+      for (const w of this.workers.values()) if (this.map.roomKeyAt(Math.floor(w.x + FOOT_X), Math.floor(w.y + FOOT_Y)) === key) n++;
+      if (n > most) [best, most] = [key, n];
+    }
+    return best ?? id;
   }
 
   focusWorker(id: string) {
@@ -1168,11 +1827,20 @@ export class OfficeRenderer {
       this.onBilliards?.();
       return;
     }
+    if (!target && me && this.nearConsole) {
+      me.action = 'Bringing up the command screens…';
+      me.actionAt = performance.now();
+      this.onConsole?.();
+      return;
+    }
     if (!target || !me) return;
     const now = performance.now();
     this.poke(target.id); // they hop and turn to you
     if (target.id === BOSS_ID) {
-      if (this.openQuestions) {
+      if (this.openApprovals) {
+        me.action = 'Who wants my permission?';
+        target.action = this.openApprovals > 1 ? `${this.openApprovals} requests wait. Decide them.` : 'One request waits. Decide it.';
+      } else if (this.openQuestions) {
         me.action = 'Someone has a question?';
         target.action = this.openQuestions > 1 ? `${this.openQuestions} questions. Answer them.` : 'One question. Answer it.';
       } else if (this.unreadReports) {
@@ -1230,6 +1898,41 @@ export class OfficeRenderer {
     this.onPlayerAway?.(away);
   }
 
+  // ----- turbolift (you) -----
+
+  /** Called with the decks you can ride to from the hub pad you stepped on (null: the choice is gone). */
+  onLiftChoice?: (options: Array<{ deck: number; label: string }> | null) => void;
+  private liftChoice: Array<{ deck: number; label: string; tile: Tile }> | null = null;
+
+  /** Where a pad's lift goes: the linked pads on decks that are in use. */
+  private liftDestinations(x: number, y: number) {
+    return (this.map.linkAt(x, y) ?? [])
+      .map((tile) => ({ tile, deck: this.map.deckAt(tile[0]) }))
+      .filter((d) => this.deckActive(d.deck))
+      .map((d) => ({ ...d, label: this.map.decks[d.deck].label }));
+  }
+
+  /** Ride the turbolift you're standing on to `deck` (from the choice the hub pad offered). */
+  rideLift(deck: number) {
+    const me = this.workers.get(PLAYER_ID);
+    const dest = this.liftChoice?.find((d) => d.deck === deck);
+    this.closeLiftChoice();
+    if (me && dest && this.deckActive(dest.deck)) this.ride(me, dest.tile); // (not a deck freed meanwhile)
+  }
+
+  closeLiftChoice() {
+    if (!this.liftChoice) return;
+    this.liftChoice = null;
+    this.onLiftChoice?.(null);
+  }
+
+  private ride(me: Worker, to: Tile) {
+    [me.x, me.y] = to;
+    me.liftLock = to;
+    me.liftAt = performance.now();
+    if (this.followId !== PLAYER_ID) this.follow(PLAYER_ID);
+  }
+
   /** Standing in the airlock doorway? */
   private onAirlock(me: Worker) {
     return this.map.at(Math.floor(me.x + FOOT_X), Math.floor(me.y + FOOT_Y)) === 'E';
@@ -1280,14 +1983,21 @@ export class OfficeRenderer {
       if (this.playerFits(me.x, ny)) me.y = ny;
       me.walked += PLAYER_SPEED * dt;
       me.dir = Math.abs(dx) >= Math.abs(dy) && dx !== 0 ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
-      // Stepping onto a turbolift pad takes you to the linked pad; step off it before riding back.
+      // Stepping onto a turbolift pad takes you to the linked pad, or, on a hub pad with several decks,
+      // asks where to; step off the pad before riding again.
       const [fx, fy] = [Math.floor(me.x + FOOT_X), Math.floor(me.y + FOOT_Y)];
-      if (me.liftLock && (me.liftLock[0] !== fx || me.liftLock[1] !== fy)) me.liftLock = undefined;
-      const link = this.map.linkAt(fx, fy);
-      if (link && !me.liftLock && this.liftIn(me) >= 1) {
-        [me.x, me.y] = link;
-        me.liftLock = link;
-        me.liftAt = performance.now();
+      if (me.liftLock && (me.liftLock[0] !== fx || me.liftLock[1] !== fy)) {
+        me.liftLock = undefined;
+        if (this.liftChoice) this.closeLiftChoice();
+      }
+      const dests = this.liftDestinations(fx, fy);
+      if (dests.length && !me.liftLock && this.liftIn(me) >= 1) {
+        if (dests.length === 1) this.ride(me, dests[0].tile);
+        else {
+          me.liftLock = [fx, fy];
+          this.liftChoice = dests;
+          this.onLiftChoice?.(dests.map(({ deck, label }) => ({ deck, label })));
+        }
       }
       me.room = this.map.roomAt(Math.floor(me.x + FOOT_X), Math.floor(me.y + FOOT_Y)) ?? me.room;
       if (this.followId !== PLAYER_ID) this.follow(PLAYER_ID);
@@ -1319,6 +2029,9 @@ export class OfficeRenderer {
     // ...or to the Archive terminal or the billiards table (people first)
     this.nearTerminal = !best && this.nearTile(me, 'G');
     this.nearBilliards = !best && !this.nearTerminal && this.nearTile(me, 'L');
+    // a console on the bridge (the Manager's room): the command screens
+    this.nearConsole =
+      !best && !this.nearTerminal && !this.nearBilliards && this.map.roomKeyAt(Math.floor(me.x + FOOT_X), Math.floor(me.y + FOOT_Y)) === BOSS_ROOM && this.nearTile(me, 'd');
   }
   /** Is a tile of kind `c` within reach of your feet? */
   private nearTile(me: Worker, c: string) {
@@ -1329,6 +2042,10 @@ export class OfficeRenderer {
         if (this.map.at(tx, ty) === c && Math.hypot(tx + 0.5 - fx, (ty + 0.5 - fy) * 1.2) < 1.9) return true;
     return false;
   }
+  /** You stand at a console on the bridge (press E for the command screens). */
+  private nearConsole = false;
+  /** Pressing E at a bridge console. */
+  onConsole?: () => void;
   /** You stand at the billiards table in the lounge (press E to play). */
   private nearBilliards = false;
   /** Pressing E at the billiards table. */
@@ -1345,7 +2062,7 @@ export class OfficeRenderer {
     const t = performance.now();
     const pad = 1.5 * this.scale;
     // the decks you can see, top deck first (it's drawn over the ones below)
-    const decks = this.map.decks.map((_, i) => i).filter((i) => this.map.decks.length < 2 || this.deckAlpha[i] > 0.5).reverse();
+    const decks = this.map.decks.length < 2 ? [0] : this.activeDecksBottomUp().filter((i) => this.deckAlpha[i] > 0.5).reverse();
     // sprites (the figure inside the sprite box), front-most first
     for (const deck of decks) {
       const visible = [...this.workers.values()].filter((w) => !w.leaving && (this.map.decks.length < 2 || this.deckOf(w) === deck));
@@ -1376,8 +2093,13 @@ export class OfficeRenderer {
     for (const deck of decks) {
       const [dx, dy] = this.deckOffset(deck);
       const [u, v] = unIso((x - this.ox) / this.scale - dx, (y - this.oy) / this.scale - dy);
-      const room = this.map.roomAt(Math.floor(u / T), Math.floor(v / T));
-      if (room && this.map.deckOfRoom(room) === deck) return { kind: 'room', roomId: room };
+      // the room key there (`workshop@3` on a project deck); the pick carries the plain RoomId, and the exact
+      // room is remembered for the highlight and zoom (see setSelection / roomToShow)
+      const key = this.map.roomKeyAt(Math.floor(u / T), Math.floor(v / T));
+      if (key && this.map.deckOfRoom(key) === deck) {
+        this.pickedRoomKey = key;
+        return { kind: 'room', roomId: key.split('@')[0] as RoomId };
+      }
     }
     return null;
   }
@@ -1390,6 +2112,8 @@ export class OfficeRenderer {
 
   setSessions(sessions: SessionState[]) {
     this.lastSessions = sessions;
+    for (const s of sessions) this.sessionProject.set(s.id, s.project);
+    this.syncProjectDecks(sessions);
     const live = new Set<string>();
     const now = performance.now();
     for (const s of sessions) {
@@ -1431,7 +2155,7 @@ export class OfficeRenderer {
       // airlock and subagents walk out of the meeting room.
       let from: Tile = spot;
       if (this.synced) {
-        const meeting = this.map.spots.meeting;
+        const meeting = this.map.spots[this.placeKey('meeting', sessionId)];
         from = isSub && meeting.length ? meeting[hash(id) % meeting.length] : this.map.entrance;
       }
       w = {
@@ -1499,7 +2223,7 @@ export class OfficeRenderer {
     w.status = 'resting';
     w.action = w.isSub ? 'Done!' : 'Heading home';
     w.actionAt = performance.now();
-    const target = w.isSub ? (this.map.spots.meeting.at(-1) ?? this.map.entrance) : this.map.entrance;
+    const target = w.isSub ? (this.map.spots[this.placeKey('meeting', w.sessionId)].at(-1) ?? this.map.entrance) : this.map.entrance;
     if (!this.walkTo(w, target)) this.workers.delete(w.id);
   }
 
@@ -1520,7 +2244,9 @@ export class OfficeRenderer {
     return true;
   }
 
-  private claimSpot(id: string, room: RoomId): Tile {
+  private claimSpot(id: string, roomId: RoomId): Tile {
+    // on the worker's project deck when it has one (ids: session id, or `${session}:${agent}` for helpers)
+    const room = isNpc(id) ? roomId : this.placeKey(roomId, id.split(':')[0]);
     const spots = this.map.spots[room];
     if (spots.length === 0) return this.map.spots[ENTRANCE_ROOM][0] ?? this.map.entrance;
     const start = hash(id, room) % spots.length;
@@ -1533,7 +2259,7 @@ export class OfficeRenderer {
     };
     const seats = this.map.seats[room];
     // in the Manager's office you come to stand in front of his desk, nearest him first
-    const front = room === BOSS_ROOM ? this.deskFront() : [];
+    const front = roomId === BOSS_ROOM ? this.deskFront() : [];
     const spot =
       (front.length ? free(front, 0) : undefined) ??
       (seats.length ? free(seats, hash(id, room, 'seat') % seats.length) : undefined) ??
@@ -1544,15 +2270,22 @@ export class OfficeRenderer {
     return spot;
   }
 
-  /** Floor tiles right in front of (below) the Manager's desk, nearest his seat first. */
+  /**
+   * Floor tiles right in front of the Manager's desk (below it; west of a north-south desk, facing him),
+   * nearest his seat first.
+   */
   private deskFront(): Tile[] {
     if (this.deskFrontCache) return this.deskFrontCache;
     const [x0, y0, x1, y1] = this.map.rooms[BOSS_ROOM].rect;
+    const across = this.bossFace === 'left';
     const bx = this.bossSeat?.[0] ?? (x0 + x1) / 2;
+    const by = this.bossSeat?.[1] ?? (y0 + y1) / 2;
     const out: Tile[] = [];
     for (let y = y0 + 1; y < y1; y++)
-      for (let x = x0 + 1; x < x1; x++) if (this.map.at(x, y) === '.' && this.map.at(x, y - 1) === 'R') out.push([x, y]);
-    out.sort((a, b) => Math.abs(a[0] - bx) - Math.abs(b[0] - bx) || a[0] - b[0]);
+      for (let x = x0 + 1; x < x1; x++)
+        if (this.map.at(x, y) === '.' && this.map.at(across ? x + 1 : x, across ? y : y - 1) === 'R') out.push([x, y]);
+    if (across) out.sort((a, b) => Math.abs(a[1] - by) - Math.abs(b[1] - by) || a[1] - b[1]);
+    else out.sort((a, b) => Math.abs(a[0] - bx) - Math.abs(b[0] - bx) || a[0] - b[0]);
     this.deskFrontCache = out;
     return out;
   }
@@ -1601,6 +2334,8 @@ export class OfficeRenderer {
       if (!w.path.length) {
         if (w.leaving) {
           this.workers.delete(w.id);
+          // the last one off a project deck may free it (checked below, not only on the next server update)
+          if (this.map.decks[this.deckOf(w)]?.project) this.deckSyncDue = true;
           continue;
         }
         // Turn to face you while being poked, otherwise face your furniture (the manager faces his visitors).
@@ -1609,6 +2344,10 @@ export class OfficeRenderer {
       this.tickErrand(w, performance.now());
     }
     const now = performance.now();
+    if (this.deckSyncDue) {
+      this.deckSyncDue = false;
+      this.syncProjectDecks(this.lastSessions);
+    }
     for (const [id, t0] of this.pokes) if (now - t0 > POKE_MS * 2) this.pokes.delete(id);
     // When the clock crosses 16:30 or midnight, send people to (or back from) the cantina.
     if (now > this.eveningCheckAt) {
@@ -1627,11 +2366,26 @@ export class OfficeRenderer {
     this.updatePlayer(dt);
   }
 
-  /** Behind the manager's desk: the floor tile north of a desk tile, away from doors, rightmost first. */
+  /**
+   * Behind the manager's desk. A desk running north-south (the Star Destroyer's station across the head
+   * of the walkway) puts him on its east side, facing west down the walkway, beside its middle; a desk
+   * running east-west puts him on the floor tile north of it, away from doors, rightmost first.
+   */
   private findBossSeat(): Tile | null {
     const [x0, y0, x1, y1] = this.map.rooms[BOSS_ROOM].rect;
     const nearDoor = (x: number, y: number) =>
       [-1, 0, 1].some((dx) => [-1, 0, 1].some((dy) => 'DE'.includes(this.map.at(x + dx, y + dy))));
+    const R = (x: number, y: number) => this.map.at(x, y) === 'R';
+    const east: Tile[] = [];
+    for (let x = x0 + 1; x < x1; x++)
+      for (let y = y0 + 1; y < y1; y++)
+        if (this.map.at(x, y) === '.' && R(x - 1, y) && (R(x - 1, y - 1) || R(x - 1, y + 1)) && !nearDoor(x, y)) east.push([x, y]);
+    if (east.length) {
+      this.bossFace = 'left';
+      const mid = east.reduce((s, t) => s + t[1], 0) / east.length;
+      return east.sort((a, b) => Math.abs(a[1] - mid) - Math.abs(b[1] - mid) || a[1] - b[1])[0];
+    }
+    this.bossFace = 'down';
     for (let x = x1 - 1; x > x0; x--)
       for (let y = y0 + 1; y < y1; y++)
         if (this.map.at(x, y) === '.' && this.map.at(x, y + 1) === 'R' && !nearDoor(x, y)) return [x, y];
@@ -1746,9 +2500,13 @@ export class OfficeRenderer {
     for (let i = 0; i < 30; i++) {
       const t = this.patrolTiles[Math.floor(Math.random() * this.patrolTiles.length)];
       if (!t || Math.abs(t[0] - guard.x) + Math.abs(t[1] - guard.y) < 6) continue;
+      if (!this.deckActive(this.map.deckAt(t[0]))) continue; // no rounds on project decks nobody has
       if (!this.map.isWalkable(t[0], t[1]) || this.occupied.has(`${t[0]},${t[1]}`)) continue;
-      const room = this.map.roomAt(t[0], t[1]);
-      const where = room ? this.map.rooms[room].label : this.map.at(t[0] + 1, t[1]) === 'V' || this.map.at(t[0], t[1] + 1) === 'V' ? 'cockpit' : 'corridors';
+      const key = this.map.roomKeyAt(t[0], t[1]);
+      const deck = this.map.decks[this.map.deckAt(t[0])];
+      // a named area (Mess Hall, Med Bay, Hangar Bay...) when it's in one
+      const area = this.map.areas.find((a) => a.deck === undefined && t[0] > a.rect[0] && t[0] < a.rect[2] && t[1] > a.rect[1] && t[1] < a.rect[3]);
+      const where = key ? `${this.map.rooms[key].label}${deck.project ? ` on ${deck.label}` : ''}` : area ? area.label : this.map.at(t[0] + 1, t[1]) === 'V' || this.map.at(t[0], t[1] + 1) === 'V' ? 'cockpit' : 'corridors';
       return { tile: t, where };
     }
     return null;
@@ -1781,10 +2539,13 @@ export class OfficeRenderer {
       this.bossNextLine = now + 20000 + Math.random() * 20000;
     }
     if (now > this.bossTurnAt) {
-      const next: Dir = this.bossDir !== 'down' ? 'down' : Math.random() < 0.5 ? 'left' : 'right';
+      // mostly facing his visitors, with the odd glance to either side
+      const face = this.bossFace;
+      const glance: Dir[] = face === 'left' ? ['up', 'down'] : ['left', 'right'];
+      const next: Dir = this.bossDir !== face ? face : glance[Math.random() < 0.5 ? 0 : 1];
       this.bossDir = next;
       this.bossSwayUntil = now + 700;
-      this.bossTurnAt = now + (next === 'down' ? 5000 + Math.random() * 6000 : 1500 + Math.random() * 1500);
+      this.bossTurnAt = now + (next === face ? 5000 + Math.random() * 6000 : 1500 + Math.random() * 1500);
     }
   }
 
@@ -1796,6 +2557,11 @@ export class OfficeRenderer {
   /** How many of Claude's questions wait at the Manager's desk; shown as ❓ on his name tag. */
   setOpenQuestions(n: number) {
     this.openQuestions = n;
+  }
+
+  /** How many permission requests wait at the Manager's desk; shown as 🔐 on his name tag. */
+  setOpenApprovals(n: number) {
+    this.openApprovals = n;
   }
 
   /** Someone just came to the manager's office for a new task. */
@@ -1814,8 +2580,8 @@ export class OfficeRenderer {
     boss.action = line;
     boss.actionAt = performance.now();
     this.bossNextLine = boss.actionAt + 15000;
-    if (this.bossDir !== 'down') this.bossSwayUntil = boss.actionAt + 700;
-    this.bossDir = 'down';
+    if (this.bossDir !== this.bossFace) this.bossSwayUntil = boss.actionAt + 700;
+    this.bossDir = this.bossFace;
     this.bossTurnAt = boss.actionAt + 6000;
   }
 
@@ -1877,6 +2643,8 @@ export class OfficeRenderer {
   private bossNextLine = 0;
   /** He looks around the room now and then; the cape sways while he turns. */
   private bossDir: Dir = 'down';
+  /** Which way the Manager faces at his desk: toward the room ('down'), or down the walkway ('left'). */
+  private bossFace: Dir = 'down';
   private bossTurnAt = 0;
   private bossSwayUntil = 0;
 
@@ -1918,11 +2686,12 @@ export class OfficeRenderer {
       }
     }
     // wander somewhere, mostly quietly
-    const rooms = Object.keys(this.map.spots) as RoomId[];
-    const room = rooms[Math.floor(Math.random() * rooms.length)];
-    const spots = this.map.spots[room].filter(([x, y]) => this.map.isWalkable(x, y));
+    // any room on a deck in use (project decks' rooms are keyed `room@deck`)
+    const rooms = Object.keys(this.map.spots).filter((k) => this.deckActive(this.map.deckOfRoom(k)));
+    const key = rooms[Math.floor(Math.random() * rooms.length)];
+    const spots = this.map.spots[key].filter(([x, y]) => this.map.isWalkable(x, y));
     if (spots.length && this.walkTo(w, spots[Math.floor(Math.random() * spots.length)])) {
-      w.room = room;
+      w.room = key.split('@')[0] as RoomId;
       if (Math.random() < 0.2) {
         const lines = isPiet ? PIET_LINES : SINT_LINES;
         w.action = lines[Math.floor(Math.random() * lines.length)];
@@ -1969,11 +2738,10 @@ export class OfficeRenderer {
       const [, ty] = this.worldScreen(fx, fy, 30);
       const half = 5.5 * this.scale * (1 - p * 0.4);
       const a = Math.sin(p * Math.PI) * 0.75;
-      const g = ctx.createLinearGradient(0, by, 0, ty);
-      g.addColorStop(0, `rgba(120,245,255,${a})`);
-      g.addColorStop(1, 'rgba(120,245,255,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(bx - half, ty, half * 2, by - ty);
+      // the column: clear at the top, `a` at the pad (a stretched fade image, no gradient object per frame)
+      ctx.globalAlpha = a;
+      ctx.drawImage(vFade('120,245,255'), bx - half, ty, half * 2, by - ty);
+      ctx.globalAlpha = 1;
       // rising sparkles
       for (let i = 0; i < 6; i++) {
         const k = hash(w.id, i);
@@ -1986,10 +2754,12 @@ export class OfficeRenderer {
     ctx.restore();
   }
 
-  private drawThrows(now: number) {
+  /** Pepernoten flying, for the throws made on `deck` (in that deck's pass). */
+  private drawThrows(now: number, deck = -1) {
     const { ctx, scale: s } = this;
     this.screenMode();
     for (const th of this.throws) {
+      if (deck >= 0 && this.map.decks.length > 1 && this.map.deckAt(Math.floor(th.x / this.map.tileSize)) !== deck) continue;
       // launched from about hand height above the thrower's feet
       const [bx, by] = this.toScreen(th.x * s, th.y * s);
       const p = (now - th.t0) / 1100;
@@ -2032,14 +2802,24 @@ export class OfficeRenderer {
   // ---------- drawing ----------
 
   private draw(t: number) {
-    const ctx = this.ctx;
     const { map } = this;
+    // The world (ship, crew, effects) goes to PixiJS through the Canvas 2D-style adapter when WebGL is up;
+    // the overlay (name tags, labels, highlights, snow) is always Canvas 2D, on top.
+    const gl = this.gl;
+    if (gl) {
+      gl.ctx.begin();
+      gl.ctx.canvas = this.canvas;
+      this.ctx = gl.ctx as unknown as CanvasRenderingContext2D;
+    } else this.ctx = this.overlay;
+    const ctx = this.ctx;
     // Baked art is high-res low-poly now: smooth scaling, not the old pixel grid.
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = this.smoothing();
     this.screenMode();
-    ctx.fillStyle = '#0b1026';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    if (!gl) {
+      ctx.fillStyle = '#0b1026';
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height); // (WebGL clears to this colour itself)
+    }
     this.drawLiftStreaks(performance.now());
 
     // back to front: by row, then along the row (reused arrays: this runs every frame)
@@ -2054,12 +2834,22 @@ export class OfficeRenderer {
     if (multi) for (const w of all) perDeck[this.deckOf(w)].push(w);
     // Bottom deck first: upper decks (on their towers) cover what's behind them.
     const passes: Array<{ deck: number; alpha: number; workers: Worker[] }> = [];
-    map.decks.forEach((_, i) => {
-      const alpha = multi ? this.deckAlpha[i] : 1;
-      if (alpha <= 0.01) return;
+    // bottom deck first (by height): upper decks cover what's below them
+    (multi ? this.decksToDraw() : [0]).forEach((i) => {
+      const shownAlpha = multi ? this.deckAlpha[i] : 1;
+      if (shownAlpha <= 0.01 || !this.layers[i]) return;
       const workers = multi ? perDeck[i] : all;
-      passes.push({ deck: i, alpha, workers });
+      passes.push({ deck: i, alpha: shownAlpha, workers });
+      // outside, decks with levels below are see-through (X-ray), and the one you point at is solid
+      const alpha = shownAlpha * this.xray(i);
       this.withDeck(i, () => {
+        if (gl) {
+          // a fading deck is faded as one group (an alpha filter), so its overlapping parts don't show through
+          gl.ctx.beginGroup(alpha);
+          this.drawDeck(i, workers, t);
+          gl.ctx.endGroup();
+          return;
+        }
         if (alpha >= 0.99) return this.drawDeck(i, workers, t);
         // fading in or out: draw the deck on its own, then blend it in (only its box on screen)
         const fade = (this.fadeCanvas ??= document.createElement('canvas'));
@@ -2087,12 +2877,24 @@ export class OfficeRenderer {
       });
     });
 
+    // WebGL: render the world, then switch to the (cleared) Canvas 2D overlay for the rest
+    if (gl) {
+      gl.app.renderer.render(gl.ctx.root);
+      gl.ctx.end();
+      this.ctx = this.overlay;
+      this.overlay.setTransform(1, 0, 0, 1, 0, 0);
+      this.overlay.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      this.overlay.imageSmoothingEnabled = true;
+      this.overlay.imageSmoothingQuality = 'high';
+    }
+
     this.screenMode();
     this.decor.drawOverlay(this.holiday, this.decorView(), t);
     const solid = passes.filter((p) => p.alpha > 0.5);
-    const shown = (id: RoomId | null | undefined): id is RoomId => !!id && solid.some((p) => p.deck === map.deckOfRoom(id));
-    const sel = this.sel.roomId;
-    const hover = this.hover?.kind === 'room' ? this.hover.roomId : null;
+    const shown = (id: RoomKey | null | undefined): id is RoomKey => !!id && solid.some((p) => p.deck === map.deckOfRoom(id));
+    // (a room only the project decks have: the one with people in it, see roomToShow)
+    const sel = this.sel.roomId ? this.roomToShow(this.sel.roomId) : null;
+    const hover = this.hover?.kind === 'room' ? this.roomToShow(this.hover.roomId) : null;
     if (shown(sel)) this.withDeck(map.deckOfRoom(sel), () => this.drawRoomHighlight(t, sel, 'selected'));
     if (shown(hover) && hover !== sel) this.withDeck(map.deckOfRoom(hover), () => this.drawRoomHighlight(t, hover, 'hover'));
     for (const p of solid) this.withDeck(p.deck, () => this.drawRoomLabels(p.deck));
@@ -2105,6 +2907,8 @@ export class OfficeRenderer {
         this.lastCallouts.push(...callouts);
         for (const c of callouts) this.drawCallout(c, t);
       });
+    // outside: each deck's name plate, on top of everything
+    this.drawDeckPlates();
   }
 
   /**
@@ -2169,19 +2973,29 @@ export class OfficeRenderer {
   private drawDeck(deck: number, sorted: Worker[], t: number) {
     const { ctx, map, scale: s } = this;
     const T = map.tileSize;
+    // WebGL at night: darken the deck's own pixels (lights stay bright, see PixiCtx.tint) instead of a
+    // tinted rectangle over its box, which also darkened the open space around the hull
+    if (this.gl) this.gl.ctx.tint = this.nightTint();
     this.planMode();
-    // Clip the world (the floor and everything standing on it) to this deck's columns.
+    // Clip the world (the floor and everything standing on it) to this deck's columns. With WebGL that is
+    // left out (everything drawn below is this deck's own already, and a mask costs a stencil pass); only
+    // the build-up scan of an arriving deck clips there.
     ctx.save();
     if (map.decks.length > 1) {
       const d = map.decks[deck];
-      ctx.beginPath();
-      this.hullPath(this.px(d.x0), 0, this.px(d.x1 + 1) - this.px(d.x0), this.py(map.h), MAX_RISE + 40);
-      ctx.clip();
+      // tall enough for the crew's name tags and for the hull blocks up to the deck above (also while
+      // the decks drift apart in a transition)
+      const rise = MAX_RISE + 40 + this.towers.reduce((m, tw) => (tw.lower === deck ? Math.max(m, this.deckZ(tw.upper) - this.deckZ(tw.lower) + DECK_DROP) : m), 0);
+      if (!this.gl) {
+        ctx.beginPath();
+        this.hullPath(this.px(d.x0), 0, this.px(d.x1 + 1) - this.px(d.x0), this.py(map.h), rise);
+        ctx.clip();
+      }
       // arriving deck: only the rows the build-up scan has passed
       const reveal = this.deckReveal[deck] ?? 1;
       if (reveal < 1) {
         ctx.beginPath();
-        this.hullPath(this.px(d.x0), 0, this.px(d.x1 + 1) - this.px(d.x0), this.py(this.scanRow(deck, reveal)), MAX_RISE + 40);
+        this.hullPath(this.px(d.x0), 0, this.px(d.x1 + 1) - this.px(d.x0), this.py(this.scanRow(deck, reveal)), rise);
         ctx.clip();
       }
     }
@@ -2190,7 +3004,10 @@ export class OfficeRenderer {
     const L = this.layers[deck];
     const [c0, r0, c1, r1] = this.visibleTiles(deck);
     const AR = ART_RES;
-    if (c0 <= c1 && r0 <= r1) {
+    if (this.gl) {
+      // WebGL: the whole layer (geometry off screen costs nothing, and a fixed texture never re-uploads)
+      ctx.drawImage(L.floor, this.px(L.x0), this.py(L.y0), (L.x1 - L.x0 + 1) * T * s, (L.y1 - L.y0 + 1) * T * s);
+    } else if (c0 <= c1 && r0 <= r1) {
       const cw = c1 - c0 + 1;
       const rh = r1 - r0 + 1;
       ctx.drawImage(L.floor, (c0 - L.x0) * T * AR, (r0 - L.y0) * T * AR, cw * T * AR, rh * T * AR, this.px(c0), this.py(r0), cw * T * s, rh * T * s);
@@ -2203,10 +3020,14 @@ export class OfficeRenderer {
       return fx >= c0 - 1 && fx <= c1 + 1 && fy >= r0 && fy <= r1;
     });
     for (const w of onScreen) this.drawContactShadow(w, t);
-    this.drawBossAura(t);
+    // things tied to one place are drawn in that place's deck pass only (WebGL has no per-deck clip to
+    // hide them in the other decks' passes, where they would land in the wrong spot)
+    const boss = this.workers.get(BOSS_ID);
+    const bossHere = !!boss && (map.decks.length < 2 || this.deckOf(boss) === deck);
+    if (bossHere) this.drawBossAura(t);
     for (const w of onScreen) this.drawFloorMarker(w, t);
     const view = this.decorView();
-    const towers = deck === 0 ? this.towers : NO_TOWERS;
+    const towers = this.towers.some((tw) => tw.lower === deck) ? this.towers.filter((tw) => tw.lower === deck) : NO_TOWERS;
 
     // Depth: draw standing objects row by row, each row's workers right after it. A worker whose feet
     // are in row y is in front of everything based in rows <= y and behind rows > y.
@@ -2217,13 +3038,17 @@ export class OfficeRenderer {
     const sx = (c0 - L.x0) * T * AR;
     const sw = ((c1 - c0 + 1) * T + STRIP_PAD) * AR;
     const dw = ((c1 - c0 + 1) * T + STRIP_PAD) * s;
+    const fullW = ((L.x1 - L.x0 + 1) * T + STRIP_PAD) * s;
     for (let y = r0; y <= r1; y++) {
       this.planMode();
-      ctx.drawImage(L.strips[y - L.y0], sx, 0, sw, (T + MAX_RISE) * AR, (c0 * T - STRIP_PAD) * s, this.py(y) - MAX_RISE * s, dw, (T + MAX_RISE) * s);
-      this.drawDoorsRow(y);
-      this.drawAnimatedRow(y, t);
+      const strip = L.strips[y - L.y0];
+      if (this.gl) ctx.drawImage(strip, (L.x0 * T - STRIP_PAD) * s, this.py(y) - MAX_RISE * s, fullW, (T + MAX_RISE) * s);
+      else ctx.drawImage(strip, sx, 0, sw, (T + MAX_RISE) * AR, (c0 * T - STRIP_PAD) * s, this.py(y) - MAX_RISE * s, dw, (T + MAX_RISE) * s);
+      // only this deck's columns on screen (the grid holds every deck side by side)
+      this.drawDoorsRow(y, c0 - 1, c1 + 1);
+      this.drawAnimatedRow(y, t, c0 - 1, c1 + 1);
       this.planMode();
-      this.decor.drawRow(this.holiday, y, view, t);
+      this.decor.drawRow(this.holiday, y, view, t, c0 - 1, c1 + 1);
       for (const w of byRow[y]) {
         if (w.id === BOSS_ID) this.drawBossChair(w, t);
         const typing = this.isTyping(w);
@@ -2238,13 +3063,16 @@ export class OfficeRenderer {
       for (const tw of towers) if (tw.y1 === y || (y === r1 && tw.y1 > r1)) this.drawTower(tw);
     }
 
-    this.drawLighting(t);
-    if (this.evening) this.drawParty(t);
-    this.drawBossPresence(t);
-    this.drawThrows(performance.now());
+    this.drawLighting(t, c0, r0, c1, r1);
+    this.drawGlassHull(deck); // a project deck's glass hull up to the level above
+    if (this.evening && (map.decks.length < 2 || map.deckOfRoom(CANTINA) === deck)) this.drawParty(t);
+    if (bossHere) this.drawBossPresence(t);
+    this.drawThrows(performance.now(), deck);
     this.drawLiftBeams(sorted, t);
     ctx.restore();
+    this.drawExterior(deck, t);
     if (map.decks.length > 1) this.drawDeckScan(deck, this.deckReveal[deck] ?? 1);
+    if (this.gl) this.gl.ctx.tint = null;
   }
 
   /** Plan x of a tile column, in plan-mode units (plan art units * scale). */
@@ -2299,7 +3127,7 @@ export class OfficeRenderer {
   }
 
   /** A room's floor inside its walls, as a plan-mode rect. `pad` (art units) widens it under the walls. */
-  private roomPlanRect(id: RoomId, pad = 0): Rect {
+  private roomPlanRect(id: RoomKey, pad = 0): Rect {
     const [x0, y0, x1, y1] = this.map.rooms[id].rect;
     const p = pad * this.scale;
     const x = this.px(x0 + 1) - p;
@@ -2321,12 +3149,12 @@ export class OfficeRenderer {
    * Selected room: dim everything else and outline its floor. Hovered room: soft outline.
    * Paths are built in plan mode (so they follow the iso floor) and stroked in screen mode (even lines).
    */
-  private drawRoomHighlight(t: number, room: RoomId, kind: 'selected' | 'hover') {
+  private drawRoomHighlight(t: number, room: RoomKey, kind: 'selected' | 'hover') {
     const { ctx } = this;
     const lw = Math.max(1.5, this.scale * 0.6);
     const sel = kind === 'selected' ? room : null;
     const hovered = kind === 'hover' ? room : null;
-    const outline = (id: RoomId) => {
+    const outline = (id: RoomKey) => {
       const r = this.roomPlanRect(id);
       this.planMode();
       ctx.beginPath();
@@ -2372,13 +3200,15 @@ export class OfficeRenderer {
     this.planMode();
     ctx.textBaseline = 'top';
     const labels = (this.floorLabelList ??= [
-      ...Object.entries(map.rooms).filter(([id, room]) => map.rooms[id as RoomId] === room), // not aliases
+      ...Object.entries(map.rooms).filter(([id]) => !map.isAlias(id)), // not aliases (rooms standing in for another)
       ...map.areas.map((a) => [`area:${a.label}`, a] as const),
     ]);
     for (const [, room] of labels) {
       const [x0, y0, x1] = room.rect;
       if (map.decks.length > 1 && map.deckAt(x0 + 1) !== deck) continue; // on another deck
-      const text = room.label.toUpperCase();
+      // a project deck's lobby shows the project's name
+      const own = (room as AreaDef).deck;
+      const text = (own !== undefined ? map.decks[own].label : room.label).toUpperCase();
       const roomW = (x1 - x0 - 1) * T - 9; // plan units
       // text width scales with the font size: measure once at a reference size instead of every frame
       ctx.font = this.font(100, 800);
@@ -2691,14 +3521,11 @@ export class OfficeRenderer {
     const cy = this.py(boss.y + 1);
     const pulse = 0.75 + 0.25 * Math.sin(t / 900);
     const rad = T * s * 2.4 * (0.92 + 0.08 * pulse);
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
-    g.addColorStop(0, `rgba(200,10,30,${0.32 * pulse})`);
-    g.addColorStop(0.6, `rgba(140,0,20,${0.14 * pulse})`);
-    g.addColorStop(1, 'rgba(120,0,20,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-    ctx.fill();
+    // the gradient disc baked once at full strength, faded with globalAlpha
+    const disc = radialDisc('bossAura', [[0, '200,10,30', 1], [0.6, '140,0,20', 0.14 / 0.32], [1, '120,0,20', 0]]);
+    ctx.globalAlpha = 0.32 * pulse;
+    ctx.drawImage(disc, cx - rad, cy - rad, rad * 2, rad * 2);
+    ctx.globalAlpha = 1;
   }
 
   /** When he speaks the office lights dim and only his visor glows. */
@@ -2724,12 +3551,11 @@ export class OfficeRenderer {
     const vx = b.hx;
     const vy = b.hy;
     const glow = 0.25 + 0.55 * k + 0.1 * Math.sin(t / 500);
-    const g = ctx.createRadialGradient(vx, vy, 0, vx, vy, 7 * u);
-    g.addColorStop(0, `rgba(255,40,60,${glow})`);
-    g.addColorStop(1, 'rgba(255,40,60,0)');
+    // the linear-falloff glow sprite is exactly that gradient (full strength, faded with globalAlpha)
     ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = g;
-    ctx.fillRect(vx - 7 * u, vy - 7 * u, 14 * u, 14 * u);
+    ctx.globalAlpha = Math.max(0, Math.min(1, glow));
+    ctx.drawImage(glowSprite('255,40,60'), vx - 7 * u, vy - 7 * u, 14 * u, 14 * u);
+    ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
   }
 
@@ -2793,6 +3619,7 @@ export class OfficeRenderer {
       const party = this.partying(w);
       const mail =
         (w.mail ? ` 📨${w.mail}` : '') +
+        (w.id === BOSS_ID && this.openApprovals ? ` 🔐${this.openApprovals}` : '') +
         (w.id === BOSS_ID && this.openQuestions ? ` ❓${this.openQuestions}` : '') +
         (w.id === BOSS_ID && this.unreadReports ? ` 📄${this.unreadReports}` : '');
       const tagText = (w.status === 'idle' && !party ? `${w.name} · zZ` : w.name) + mail;
@@ -2805,8 +3632,13 @@ export class OfficeRenderer {
       const fresh = now - w.actionAt < (npcVisitor ? NPC_BUBBLE_MS : FRESH_BUBBLE_MS);
       const cheers = party && (t + (hash(w.id) % 9000)) % 9000 < 1800;
       const atDoor = w.id === PLAYER_ID && this.nearbyId === null && this.onAirlock(w);
-      const hint = w.id === PLAYER_ID && (this.nearbyId !== null || atDoor || this.nearTerminal || this.nearBilliards);
-      const show = hint
+      const hint = w.id === PLAYER_ID && (this.nearbyId !== null || atDoor || this.nearTerminal || this.nearBilliards || this.nearConsole);
+      // The outside view shows the whole ship: only name tags there, plus the bubbles that matter (someone
+      // waiting for you, or the one you selected); inside a deck, the usual speech bubbles.
+      const outside = this.fullView && this.map.decks.length > 1;
+      const show = outside
+        ? waiting || isSel
+        : hint
         ? true
         : party
         ? cheers || isSel || inSelRoom
@@ -2826,6 +3658,7 @@ export class OfficeRenderer {
         if (atDoor && !fresh) label = '← Keep walking to leave the office';
         if (w.id === PLAYER_ID && !this.nearbyId && this.nearTerminal && !fresh) label = '[E] Open the archives (Claude settings)';
         if (w.id === PLAYER_ID && !this.nearbyId && this.nearBilliards && !fresh) label = '[E] Play billiards';
+        if (w.id === PLAYER_ID && !this.nearbyId && this.nearConsole && !fresh) label = '[E] Command screens';
         const text = truncate(ctx, label, bfs * maxChars * 0.62);
         bubble = {
           text,
@@ -3061,55 +3894,48 @@ export class OfficeRenderer {
         }
   }
 
-  private drawDoorsRow(row: number) {
+  /** A row's doors in columns x0..x1 (the part of the deck being drawn that's on screen). */
+  private drawDoorsRow(row: number, x0 = -Infinity, x1 = Infinity) {
     const doors = this.doors.get(row);
     if (!doors) return;
     const { ctx, scale: s } = this;
     this.planMode();
     for (const d of doors) {
+      if (d.x < x0 || d.x > x1) continue;
       const img = doorImage(this.map, d.x, d.y, Math.round(d.open * DOOR_STEPS));
       ctx.drawImage(img, this.px(d.x) + DOOR_BOX.x * s, this.py(d.y) + DOOR_BOX.y * s, DOOR_BOX.w * s, DOOR_BOX.h * s);
     }
   }
 
-  private drawAnimatedRow(row: number, t: number) {
+  /** A row's animated tiles in columns x0..x1 (the part of the deck being drawn that's on screen). */
+  private drawAnimatedRow(row: number, t: number, x0 = -Infinity, x1 = Infinity) {
     const { ctx, scale: s } = this;
     this.planMode();
-    const colors = ['88,224,122', '242,209,61', '58,167,224', '232,83,74'];
-    for (const [x, y] of this.animated.racks.get(row) ?? []) {
-      RACK_LEDS.forEach(([lx, ly], i) => {
-        const h = hash(x, y, i);
-        const on = Math.floor(t / (180 + (h % 500)) + (h % 7)) % 3 !== 0;
-        // LED centred in its 1x1 anchor cell, on the rack's front face
-        this.onFrontFace(this.px(x) + (lx + 0.5) * s, this.py(y) + (ly + 0.5) * s, () => {
-        const cx = 0;
-        const cy = 0;
-        if (on) {
-          const c = colors[h % 4];
-          ctx.globalCompositeOperation = 'lighter';
-          ctx.globalAlpha = 0.5;
-          ctx.drawImage(glowSprite(c, 'hot'), cx - 2.2 * s, cy - 2.2 * s, 4.4 * s, 4.4 * s);
-          ctx.globalAlpha = 1;
-          ctx.globalCompositeOperation = 'source-over';
-          ctx.fillStyle = `rgb(${c})`;
-          ctx.beginPath();
-          ctx.arc(cx, cy, 0.42 * s, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = 'rgba(255,255,255,0.75)';
-          ctx.beginPath();
-          ctx.arc(cx - 0.1 * s, cy - 0.1 * s, 0.17 * s, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          ctx.fillStyle = 'rgba(16,20,28,0.85)';
-          ctx.beginPath();
-          ctx.arc(cx, cy, 0.4 * s, 0, Math.PI * 2);
-          ctx.fill();
-        }
+    const colors = RACK_COLORS;
+    // Rack LEDs: the glows of the lit ones in one additive pass, then each LED as a baked sprite (they used
+    // to be a save/restore, a glow and two arc fills each, every frame).
+    const racks = this.animated.racks.get(row);
+    if (racks) {
+      const leds = this.ledScratch;
+      leds.length = 0;
+      for (const [x, y] of racks) {
+        if (x < x0 || x > x1) continue;
+        RACK_LEDS.forEach(([lx, ly], i) => {
+          const h = hash(x, y, i);
+          // LED centred in its 1x1 anchor cell, on the rack's front face
+          leds.push({ cx: this.px(x) + (lx + 0.5) * s, cy: this.py(y) + (ly + 0.5) * s, c: colors[h % 4], on: Math.floor(t / (180 + (h % 500)) + (h % 7)) % 3 !== 0 });
         });
-      });
+      }
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.5;
+      for (const l of leds) if (l.on) ctx.drawImage(glowSprite(l.c, 'hot'), l.cx - 2.2 * s, l.cy - 2.2 * s, 4.4 * s, 4.4 * s);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      for (const l of leds) ctx.drawImage(ledSprite(l.on ? l.c : null), l.cx - s, l.cy - s, 2 * s, 2 * s);
     }
     if (this.evening)
-      for (const [x, y] of this.animated.jukes.filter(([, jy]) => jy === row)) {
+      for (const [x, y] of this.animated.jukes) {
+        if (y !== row || x < x0 || x > x1) continue;
         const beat = Math.floor(t / BEAT_MS);
         const pulse = 1 - (t % BEAT_MS) / BEAT_MS;
         // bands and record are on the jukebox's front face
@@ -3159,6 +3985,7 @@ export class OfficeRenderer {
       const p = since / JUMP_MS;
       const intensity = Math.sin(p * Math.PI); // build up, then settle
       for (const wdw of this.animated.windows.get(row) ?? []) {
+        if (wdw.x < x0 || wdw.x > x1) continue;
         // windowGlass() gives the glass's plan bounding box, and the glass is a parallelogram in it. Height
         // h leans by (|SKEW|·h, h) in plan, so on a front wall (facing +y) the box is (x extent + |SKEW|·h)
         // by h, and on a side wall (facing +x) it is |SKEW|·h by (y extent + h): the wider box is a front
@@ -3206,6 +4033,7 @@ export class OfficeRenderer {
       }
     }
     for (const [x, y] of this.animated.holos.get(row) ?? []) {
+      if (x < x0 || x > x1) continue;
       const a = 0.25 + 0.2 * Math.sin(t / 300 + x);
       // A scan ring gliding down the light cone (same speed as before). The cone (furniture.ts 'H') stands
       // on (8, 11.4) from z 2.6 to 16.6, widening from r 2.6 to 4.6; a level ring at height z is a circle
@@ -3295,20 +4123,36 @@ export class OfficeRenderer {
     return 1 - (h - 5) / 3; // dawn
   }
 
-  private drawLighting(t: number) {
+  /**
+   * The night as a colour to multiply the deck by (WebGL), or null in daylight: the same as the Canvas 2D
+   * path's rgba(8,12,40, 0.5 * darkness) laid over it, as near as a multiply gets (a little bluer).
+   */
+  private nightTint(): number | null {
+    const dark = this.darkness();
+    if (dark <= 0) return null;
+    const a = 0.5 * dark;
+    const ch = (base: number) => Math.round(Math.min(255, (1 - a) * 255 + base * a * 4));
+    return (ch(8) << 16) | (ch(12) << 8) | ch(40);
+  }
+
+  /** The night tint and light pools over the tiles c0..c1 x r0..r1 (the part of a deck on screen). */
+  private drawLighting(t: number, c0 = 0, r0 = 0, c1 = this.map.w - 1, r1 = this.map.h - 1) {
     const dark = this.darkness();
     if (dark <= 0) return;
     const { ctx, map, scale: s } = this;
     const T = map.tileSize;
-    // the whole map and everything standing on it
+    // that window and everything standing in it (with WebGL the deck is tinted instead: see nightTint)
     this.planMode();
-    ctx.fillStyle = `rgba(8,12,40,${0.5 * dark})`;
-    ctx.beginPath();
-    this.hullPath(0, 0, this.px(map.w), this.py(map.h), MAX_RISE);
-    ctx.fill();
+    if (!this.gl) {
+      ctx.fillStyle = `rgba(8,12,40,${0.5 * dark})`;
+      ctx.beginPath();
+      this.hullPath(this.px(c0), this.py(r0), this.px(c1 + 1) - this.px(c0), this.py(r1 + 1) - this.py(r0), MAX_RISE);
+      ctx.fill();
+    }
     // Screens, holograms and the coffee machine glow at night (round pools in plan, around the source).
     ctx.globalCompositeOperation = 'lighter';
     for (const { t: [x, y], color, r } of this.animated.lights) {
+      if (x < c0 - 2 || x > c1 + 3 || y < r0 - 2 || y > r1 + 3) continue; // pools reach ~2 tiles
       const cx = this.px(x);
       const cy = this.py(y);
       const rad = r * T * s * (0.95 + 0.05 * Math.sin(t / 500 + x * 3));

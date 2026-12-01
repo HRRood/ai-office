@@ -10,7 +10,8 @@
 // 2D through `onPlane()`, which shears the context onto that plane, so they follow the camera skew.
 // Runs of the same piece (desk rows, tables, sofas, the whiteboard wall) are one continuous mesh,
 // clipped per tile, so neighbours meet seamlessly.
-import { hash, type OfficeMap } from './map';
+import { hash, type OfficeMap, type ShipTheme } from './map';
+import { drawImperialFurniture } from './imperial';
 import { mix, shade, softShadow } from './lowpoly';
 import { Mesh, project, SKEW, type FaceOpts, type V3 } from './mesh';
 
@@ -20,7 +21,7 @@ type Ctx = CanvasRenderingContext2D;
 // local helpers
 
 /** A prism of `sides` faces from a to b (rods, struts, cables, arms). */
-function rod(m: Mesh, a: V3, b: V3, r: number, color: string, o: FaceOpts = {}, sides = 5) {
+export function rod(m: Mesh, a: V3, b: V3, r: number, color: string, o: FaceOpts = {}, sides = 5) {
   const d: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
   const l = Math.hypot(d[0], d[1], d[2]) || 1;
   const n: V3 = [d[0] / l, d[1] / l, d[2] / l];
@@ -64,7 +65,7 @@ function blade(m: Mesh, base: V3, tip: V3, w: number, col: string, o: FaceOpts =
  * Draw flat 2D detail onto the front-facing plane y = Y. Inside `draw`, x is world x and the vertical
  * coordinate is −z (so 2D code that grows downward keeps working); the camera skew is applied for you.
  */
-function onPlane(ctx: Ctx, Y: number, draw: () => void) {
+export function onPlane(ctx: Ctx, Y: number, draw: () => void) {
   ctx.save();
   ctx.transform(1, 0, -SKEW, 1, 0, Y);
   draw();
@@ -72,7 +73,7 @@ function onPlane(ctx: Ctx, Y: number, draw: () => void) {
 }
 
 /** Fill a 2D polygon. */
-function poly(ctx: Ctx, pts: Array<[number, number]>, fill: string) {
+export function poly(ctx: Ctx, pts: Array<[number, number]>, fill: string) {
   ctx.beginPath();
   ctx.moveTo(pts[0][0], pts[0][1]);
   for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
@@ -82,13 +83,13 @@ function poly(ctx: Ctx, pts: Array<[number, number]>, fill: string) {
 }
 
 /** A short slanted bar (screen text, labels). */
-function bar(ctx: Ctx, x: number, y: number, w: number, h: number, fill: string) {
+export function bar(ctx: Ctx, x: number, y: number, w: number, h: number, fill: string) {
   const c = h * 0.5;
   poly(ctx, [[x + c, y], [x + w, y], [x + w - c, y + h], [x, y + h]], fill);
 }
 
 /** Soft additive-looking halo for lamps and screens, at a world point. */
-function halo(ctx: Ctx, at: V3, r: number, rgb: string, a = 0.3) {
+export function halo(ctx: Ctx, at: V3, r: number, rgb: string, a = 0.3) {
   const [cx, cy] = project(at);
   const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
   g.addColorStop(0, `rgba(${rgb},${a})`);
@@ -100,7 +101,7 @@ function halo(ctx: Ctx, at: V3, r: number, rgb: string, a = 0.3) {
 }
 
 /** Tapered contact shadow under a run, with slanted ends where the run stops. */
-function bandShadow(ctx: Ctx, l: boolean, r: boolean, y0: number, y1: number, alpha = 0.32) {
+export function bandShadow(ctx: Ctx, l: boolean, r: boolean, y0: number, y1: number, alpha = 0.32) {
   const g = ctx.createLinearGradient(0, y0, 0, y1);
   g.addColorStop(0, `rgba(0,0,0,${alpha})`);
   g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -120,7 +121,7 @@ function bandShadow(ctx: Ctx, l: boolean, r: boolean, y0: number, y1: number, al
  * Runs of the same piece: draw one long body (x0, w extend past joined edges), clipped to this tile,
  * so neighbours meet seamlessly. `l` / `r` tell whether the left / right neighbour is the same piece.
  */
-function span(
+export function span(
   ctx: Ctx,
   map: OfficeMap | undefined,
   c: string,
@@ -176,7 +177,14 @@ export const HOLO_SCAN = { x: 7.1, top: -5.2, bottom: 8.8 };
 
 // ---------------------------------------------------------------------------------------------
 
+/** The ship's look for furniture: the Star Destroyer ('imperial') has its own set (imperial.ts). */
+let furnitureTheme: ShipTheme = 'freighter';
+export function setFurnitureTheme(theme: ShipTheme) {
+  furnitureTheme = theme;
+}
+
 export function drawFurniture(ctx: Ctx, c: string, x: number, y: number, map?: OfficeMap) {
+  if (furnitureTheme === 'imperial' && drawImperialFurniture(ctx, c, x, y, map)) return;
   const rnd = hash('f', x, y);
   const m = new Mesh(rnd % 997);
   switch (c) {
@@ -988,6 +996,46 @@ export function drawFurniture(ctx: Ctx, c: string, x: number, y: number, map?: O
       halo(ctx, [8, 10, 12], 8, '95,224,255', 0.25);
       break;
     }
+    case 'Y': {
+      // a TIE fighter parked in the hangar: ball cockpit, two pylons, two big hexagonal wing panels
+      softShadow(ctx, 8, 14.6, 8.6, 2, 0.45);
+      const frame = '#5d6270';
+      const panel = '#23262d';
+      const cy = 9.6;
+      const cz = 7.6;
+      const R = 6.6;
+      // hexagon in the y-z plane (pointy ends front and back), centred on the cockpit
+      const hex = (x: number, r: number): V3[] =>
+        Array.from({ length: 6 }, (_, i) => {
+          const a = (i / 6) * Math.PI * 2;
+          return [x, cy + Math.cos(a) * r, cz + Math.sin(a) * r] as V3;
+        });
+      const wing = (x: number, out: number) => {
+        const a = hex(x, R);
+        const b = hex(x + out * 0.9, R);
+        const polys: V3[][] = [a, [...b].reverse()];
+        for (let i = 0; i < 6; i++) {
+          const j = (i + 1) % 6;
+          polys.push([a[i], a[j], b[j], b[i]]);
+        }
+        m.solid(polys, (i) => (i < 2 ? panel : frame), { jitter: 0.01, layer: 1 });
+        // the frame: rim and six spokes from the hub, on the outer face
+        const rim = hex(x + out * 0.95, R);
+        for (let i = 0; i < 6; i++) rod(m, rim[i], rim[(i + 1) % 6], 0.35, frame, { layer: 2 }, 4);
+        for (const p of rim) rod(m, [x + out * 0.95, cy, cz], p, 0.25, frame, { layer: 2 }, 4);
+        m.cylinder(x + out * 0.95, cy, cz - 1.2, 1.3, 1.3, 2.4, 6, shade(frame, 0.1), { layer: 3 });
+      };
+      wing(1.2, -1);
+      // pylons and the ball cockpit
+      rod(m, [2.2, cy, cz], [5, cy, cz], 0.9, '#7a7f8c', { layer: 2 }, 6);
+      rod(m, [11, cy, cz], [13.8, cy, cz], 0.9, '#7a7f8c', { layer: 2 }, 6);
+      m.ball(8, cy, cz, 3.5, 3.5, 3.5, '#8a8f9b', { layer: 3 });
+      // the front window: a dark octagon with a frame
+      rod(m, [8, cy + 2.9, cz], [8, cy + 3.7, cz], 1.9, '#141a22', { layer: 4 }, 8);
+      wing(14.8, 1);
+      m.draw(ctx);
+      break;
+    }
     case 'Z': {
       // arcade cabinet: a tall cabinet with a glowing marquee, a tilted screen and a joystick panel
       softShadow(ctx, 8.6, 15.2, 7.6, 1.5, 0.42);
@@ -1024,7 +1072,7 @@ export function drawFurniture(ctx: Ctx, c: string, x: number, y: number, map?: O
 }
 
 /** Should the sofa at (x, y) face up the map (its back toward the viewer)? */
-function sofaFacesUp(map: OfficeMap | undefined, x: number, y: number): boolean {
+export function sofaFacesUp(map: OfficeMap | undefined, x: number, y: number): boolean {
   if (!map) return false;
   const wall = (c: string) => c === '#' || c === 'V';
   if (wall(map.at(x, y + 1))) return true; // a wall behind it (below): face up, away from it
