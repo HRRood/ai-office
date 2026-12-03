@@ -81,6 +81,25 @@ for (const layout of Object.keys(LAYOUTS) as LayoutId[]) {
   const missingWork = ROOM_IDS.filter((id) => !real(id) && !rooms.some((k) => k.startsWith(`${id}@`)) && id !== DEFAULT_ROOM);
   if (missingWork.length) warnings.push(`no room anywhere for: ${missingWork.join(', ')} (they fall back)`);
 
+  // House rule: wherever a deck has both a Dev Room and a Server Room, a secret door ('X') joins them
+  // directly (floor of one on one side, floor of the other on the opposite side). See README.
+  const keys = Object.keys(map.rooms).filter((k) => !map.isAlias(k));
+  for (const dev of keys.filter((k) => k.split('@')[0] === 'workshop')) {
+    const srv = dev.replace(/^workshop/, 'serverRoom');
+    if (!keys.includes(srv)) continue;
+    let joined = false;
+    for (let y = 0; y < h && !joined; y++)
+      for (let x = 0; x < w && !joined; x++) {
+        if (at(x, y) !== 'X') continue;
+        for (const [dx, dy] of [[1, 0], [0, 1]]) {
+          const a = map.roomKeyAt(x - dx, y - dy);
+          const b = map.roomKeyAt(x + dx, y + dy);
+          if ((a === dev && b === srv) || (a === srv && b === dev)) joined = true;
+        }
+      }
+    if (!joined) errors.push(`${dev} and ${srv}: no secret door 'X' between the Dev Room and the Server Room (house rule)`);
+  }
+
   // lifts, decks
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {

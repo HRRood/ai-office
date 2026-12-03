@@ -135,9 +135,16 @@ export function App() {
   const unreadReports = reports.filter((r) => !r.read).length;
   /** Claude's questions are open at the Manager's desk. */
   const [answering, setAnswering] = useState(false);
+  /** The session whose questions / permission requests go first (you talked to its crew member). */
+  const [askedBy, setAskedBy] = useState<string | null>(null);
+  const firstFor = <T extends { sessionId: string }>(list: T[]) =>
+    askedBy ? [...list.filter((q) => q.sessionId === askedBy), ...list.filter((q) => q.sessionId !== askedBy)] : list;
   // Close the questions dialog once nothing is waiting (answered in the terminal, say).
   useEffect(() => {
-    if (!questions.length) setAnswering(false);
+    if (!questions.length) {
+      setAnswering(false);
+      setAskedBy(null);
+    }
   }, [questions.length]);
   /** The Manager's desk menu is open (optionally straight on waking someone). */
   const [desk, setDesk] = useState<{ wakeId: string | null } | null>(null);
@@ -331,8 +338,17 @@ export function App() {
           onTalk={(id) => {
             setLaunching(false);
             closeDesk();
-            setTalkTo(id);
             selectPerson(id);
+            // Someone waiting on you for a permission or an answer: talking to them opens that (their
+            // request first), not the message box.
+            const sid = id.split(':')[0];
+            if (permissions.some((p) => p.sessionId === sid)) {
+              setAskedBy(sid);
+              setApproving(true);
+            } else if (questions.some((q) => q.sessionId === sid)) {
+              setAskedBy(sid);
+              setAnswering(true);
+            } else setTalkTo(id);
           }}
           onArchive={() => {
             setTalkTo(null);
@@ -386,10 +402,13 @@ export function App() {
         {approving && !launching && (
           <PermissionsDialog
             managerName={nicknames['npc:boss'] ?? 'The Manager'}
-            permissions={permissions}
+            permissions={firstFor(permissions)}
             sessions={sessions}
             nicknames={nicknames}
-            onClose={() => setApproving(false)}
+            onClose={() => {
+              setApproving(false);
+              setAskedBy(null);
+            }}
           />
         )}
         <Suspense fallback={null}>
@@ -423,10 +442,13 @@ export function App() {
         {answering && !launching && !approving && (
           <QuestionsDialog
             managerName={nicknames['npc:boss'] ?? 'The Manager'}
-            questions={questions}
+            questions={firstFor(questions)}
             sessions={sessions}
             nicknames={nicknames}
-            onClose={() => setAnswering(false)}
+            onClose={() => {
+              setAnswering(false);
+              setAskedBy(null);
+            }}
           />
         )}
         {readingReports && !launching && !answering && (

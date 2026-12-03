@@ -11,16 +11,21 @@
  * "Always allow" adds the rule Claude Code itself suggested for this request (its permission_suggestions)
  * as `updatedPermissions`.
  *
- * The request only waits for the office when the office page is open in a browser. Otherwise, or when
- * you press "Answer in terminal", or after the wait runs out, the hook exits silently and Claude Code
- * asks as usual.
+ * In a terminal session the hook only tells the office about the request and exits at once, so Claude
+ * Code shows its own prompt straight away and you answer it there; the office shows the request
+ * (read-only) until the tool runs or the session moves on.
+ *
+ * Background runs the office starts (CLAUDE_OFFICE_HEADLESS=1) have no terminal: there, and with
+ * OFFICE_PERMISSIONS=wait, the request waits for your decision at the Manager while the office page is
+ * open. Otherwise, or when you press "Answer in terminal", or after the wait runs out, the hook exits
+ * silently and Claude Code asks as usual.
  *
  * Contract:
  *   - prints to stdout only to deliver your decision (one JSON object)
  *   - always exits 0
  *   - plain Node, no dependencies
  *
- * Env: OFFICE_PERMISSIONS=0 turns it off; OFFICE_PERMISSION_WAIT_S sets how long to wait (default 300).
+ * Env: OFFICE_PERMISSIONS=0 turns it off, OFFICE_PERMISSIONS=wait always waits for the office; OFFICE_PERMISSION_WAIT_S sets how long to wait (default 300).
  */
 'use strict';
 
@@ -31,6 +36,8 @@ const PORT = Number(process.env.OFFICE_PORT) || 4317;
 const POLL_MS = 1000;
 const WAIT_MS = (Number(process.env.OFFICE_PERMISSION_WAIT_S) || 300) * 1000; // hook timeout is 600 s
 const MAX_FAILURES = 15;
+/** Wait for a decision from the office instead of leaving the request to the terminal. */
+const WAIT = process.env.CLAUDE_OFFICE_HEADLESS === '1' || process.env.OFFICE_PERMISSIONS === 'wait';
 
 const quit = () => process.exit(0);
 process.on('uncaughtException', quit);
@@ -166,7 +173,9 @@ async function main(h) {
     summary,
     detail: detail ? cut(detail, 8000) : undefined,
     always: always ? always.text : undefined,
+    in_terminal: !WAIT,
   });
+  if (!WAIT) return quit(); // the terminal asks now; the office only shows it too
   // 204: nobody has the office open, so Claude Code asks in the terminal as usual.
   if (reg.status !== 201 || typeof reg.json?.id !== 'string') return quit();
   const id = reg.json.id;

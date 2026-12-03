@@ -979,6 +979,136 @@ export class OfficeRenderer {
   private deckPlates: Array<{ deck: number; x: number; y: number; w: number; h: number }> = [];
   /** How visible the name plates are (they belong to the outside view), eased. */
   private plateFade = 0;
+  /**
+   * How closed each deck is (eased, 0..1): from outside every deck shows its roof and hull, a clean ship;
+   * the deck you point at opens up (cutaway) to show its rooms and crew. Inside, all are open.
+   */
+  private roofA: number[] = [];
+  /** Each deck's hull shell (roof and outer sides), baked once in plan space. */
+  private shells = new Map<number, { img: HTMLCanvasElement; x: number; y: number; w: number; h: number }>();
+
+  /** Ease the roofs: closed from outside, open on the deck you point at and inside. */
+  private updateRoofs(dt: number) {
+    const k = Math.min(1, dt * 7);
+    this.map.decks.forEach((_, i) => {
+      const target = this.fullView && this.map.decks.length > 1 && this.hoverDeck !== i ? 1 : 0;
+      const a = this.roofA[i] ?? target;
+      const n = a + (target - a) * k;
+      this.roofA[i] = Math.abs(n - target) < 0.01 ? target : n;
+    });
+  }
+
+  /** Is deck i shown closed (its roof on) right now? */
+  private roofed(i: number) {
+    return (this.roofA[i] ?? 0) > 0.5;
+  }
+
+  /**
+   * A deck's hull from outside, in plan space: the outer sides (south and east faces, with a row of lit
+   * ports) and the roof plating on top at wall height, over the deck's outline with its holes closed (each
+   * row filled from its first to its last tile on board). Baked once per deck.
+   */
+  private shell(i: number) {
+    const hit = this.shells.get(i);
+    if (hit) return hit;
+    const { map } = this;
+    const T = map.tileSize;
+    const b = this.deckBoxes[i];
+    const H = WALL_RISE;
+    const lu = leanU(H);
+    const lv = leanV(H);
+    const pad = 2;
+    const ox = b.x0 * T + Math.min(0, lu) - pad;
+    const oy = b.y0 * T + Math.min(0, lv) - pad;
+    const w = (b.x1 - b.x0 + 1) * T + Math.abs(lu) + 2 * pad;
+    const h = (b.y1 - b.y0 + 1) * T + Math.abs(lv) + 2 * pad;
+    const R = 2;
+    const img = document.createElement('canvas');
+    img.width = Math.ceil(w * R);
+    img.height = Math.ceil(h * R);
+    const c = img.getContext('2d')!;
+    c.scale(R, R);
+    c.translate(-ox, -oy);
+    const spans: Array<[number, number] | null> = [];
+    for (let y = b.y0; y <= b.y1; y++) {
+      let a = Infinity;
+      let z = -Infinity;
+      for (let x = b.x0; x <= b.x1; x++) if (map.at(x, y) !== ' ') [a, z] = [Math.min(a, x), Math.max(z, x)];
+      spans.push(a <= z ? [a, z] : null);
+    }
+    const inside = (x: number, y: number) => {
+      const s = y >= b.y0 && y <= b.y1 ? spans[y - b.y0] : null;
+      return !!s && x >= s[0] && x <= s[1];
+    };
+    const imperial = map.theme === 'imperial';
+    const roof = imperial ? '#6b7079' : '#8d8475';
+    const south = imperial ? '#4c5159' : '#6e665a';
+    const east = imperial ? '#3a3e45' : '#575046';
+    const quad = (pts: Array<[number, number]>, fill: string) => {
+      c.beginPath();
+      pts.forEach(([px, py], j) => (j ? c.lineTo(px, py) : c.moveTo(px, py)));
+      c.closePath();
+      c.fillStyle = fill;
+      c.fill();
+    };
+    // the outer sides first (the roof covers their tops)
+    for (let y = b.y0; y <= b.y1; y++)
+      for (let x = b.x0; x <= b.x1; x++) {
+        if (!inside(x, y)) continue;
+        const X0 = x * T;
+        const X1 = (x + 1) * T;
+        const Y0 = y * T;
+        const Y1 = (y + 1) * T;
+        if (!inside(x + 1, y)) quad([[X1, Y0], [X1, Y1], [X1 + lu, Y1 + lv], [X1 + lu, Y0 + lv]], east);
+        if (!inside(x, y + 1)) {
+          quad([[X0, Y1], [X1, Y1], [X1 + lu, Y1 + lv], [X0 + lu, Y1 + lv]], south);
+          // a row of lit ports halfway up
+          if ((x + y) % 2 === 0) {
+            const f = 0.5;
+            quad([[X0 + 5 + lu * f, Y1 + lv * f], [X0 + 11 + lu * f, Y1 + lv * f], [X0 + 11 + lu * (f + 0.12), Y1 + lv * (f + 0.12)], [X0 + 5 + lu * (f + 0.12), Y1 + lv * (f + 0.12)]], imperial ? '#bfe0ff' : '#ffd9a0');
+          }
+        }
+      }
+    // the roof: plating in 2 x 2-tile panels, seams, a lit edge where the roof ends
+    for (let y = b.y0; y <= b.y1; y++)
+      for (let x = b.x0; x <= b.x1; x++) {
+        if (!inside(x, y)) continue;
+        const k = hash('roof', i, x >> 1, y >> 1);
+        c.fillStyle = shade(roof, ((k % 5) - 2) * 0.012);
+        c.fillRect(x * T + lu - 0.05, y * T + lv - 0.05, T + 0.1, T + 0.1);
+      }
+    // faint seams every 4 tiles and the odd vent: plating, not a chessboard
+    c.fillStyle = shade(roof, -0.12);
+    for (let y = b.y0; y <= b.y1; y++)
+      for (let x = b.x0; x <= b.x1; x++) {
+        if (!inside(x, y)) continue;
+        if (x % 4 === 0 && inside(x - 1, y)) c.fillRect(x * T + lu - 0.2, y * T + lv, 0.4, T);
+        if (y % 4 === 0 && inside(x, y - 1)) c.fillRect(x * T + lu, y * T + lv - 0.2, T, 0.4);
+        const g = hash('roofg', i, x, y) % 29;
+        if (g === 0) c.fillRect(x * T + lu + 4, y * T + lv + 5, 8, 4); // a vent
+      }
+    c.fillStyle = shade(roof, 0.25);
+    for (let y = b.y0; y <= b.y1; y++)
+      for (let x = b.x0; x <= b.x1; x++) {
+        if (!inside(x, y)) continue;
+        if (!inside(x, y - 1)) c.fillRect(x * T + lu, y * T + lv, T, 0.7);
+        if (!inside(x - 1, y)) c.fillRect(x * T + lu, y * T + lv, 0.7, T);
+      }
+    const out = { img, x: ox, y: oy, w, h };
+    this.shells.set(i, out);
+    return out;
+  }
+
+  /** Draw deck i's hull shell (in the deck's camera offset) at `alpha`. */
+  private drawShell(i: number, alpha: number) {
+    const sh = this.shell(i);
+    const s = this.scale;
+    this.planMode();
+    const { ctx } = this;
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(sh.img, sh.x * s, sh.y * s, sh.w * s, sh.h * s);
+    ctx.globalAlpha = 1;
+  }
   /** Height (art units) between one level and the next one down: just above the walls of the one below. */
   private static readonly LEVEL_GAP = 30;
   /** How far the decks above a level you point at lift, to let you look into it (art units of height). */
@@ -1046,58 +1176,103 @@ export class OfficeRenderer {
     const a = Math.min(this.deckAlpha[deck], this.deckAlpha[above]) * (this.fullView ? 1 : 0.35);
     if (a <= 0.02) return;
     const { ctx } = this;
-    const b = this.deckBoxes[deck];
-    const x = this.px(b.x0);
-    const y = this.py(b.y0);
-    const w = this.px(b.x1 + 1) - x;
-    const h = this.py(b.y1 + 1) - y;
+    const { edges, struts } = this.outline(deck);
     const dx = leanU(rise * this.scale);
     const dy = leanV(rise * this.scale);
     this.planMode();
     ctx.save();
     ctx.globalAlpha = a;
-    // the visible panels (front, right) as faint glass
-    const face = (pts: Array<[number, number]>) => {
-      ctx.beginPath();
-      pts.forEach(([px, py], j) => (j ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
-      ctx.closePath();
-      ctx.fill();
-    };
+    // the visible panels (the hull's front and right sides, following its outline) as faint glass
     ctx.fillStyle = 'rgba(79,170,255,0.07)';
-    face([[x, y + h], [x + w, y + h], [x + w + dx, y + h + dy], [x + dx, y + h + dy]]);
-    face([[x + w, y], [x + w, y + h], [x + w + dx, y + h + dy], [x + w + dx, y + dy]]);
-    // struts at the corners and the rim at the top, lit
+    ctx.beginPath();
+    for (const [x0, y0, x1, y1] of edges) {
+      const [ax, ay, bx, by] = [this.px(x0), this.py(y0), this.px(x1), this.py(y1)];
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.lineTo(bx + dx, by + dy);
+      ctx.lineTo(ax + dx, ay + dy);
+      ctx.closePath();
+    }
+    ctx.fill();
+    // struts at the hull's corners and the rim along the top, lit
     ctx.globalCompositeOperation = 'lighter';
     ctx.strokeStyle = 'rgba(79,240,255,0.55)';
     ctx.lineWidth = Math.max(1, 0.35 * this.scale);
     ctx.beginPath();
-    for (const [cx, cy] of [[x, y + h], [x + w, y + h], [x + w, y], [x, y]] as Array<[number, number]>) {
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + dx, cy + dy);
+    for (const [tx, ty] of struts) {
+      ctx.moveTo(this.px(tx), this.py(ty));
+      ctx.lineTo(this.px(tx) + dx, this.py(ty) + dy);
     }
-    ctx.moveTo(x + dx, y + h + dy);
-    ctx.lineTo(x + w + dx, y + h + dy);
-    ctx.lineTo(x + w + dx, y + dy);
+    for (const [x0, y0, x1, y1] of edges) {
+      ctx.moveTo(this.px(x0) + dx, this.py(y0) + dy);
+      ctx.lineTo(this.px(x1) + dx, this.py(y1) + dy);
+    }
     ctx.stroke();
     ctx.restore();
   }
 
   /**
-   * Where a deck's plate leader ends: the corner of its hull that is leftmost on screen (a tile on board,
-   * not the corner of its bounding box, which is open space on a round hull like the Falcon's). Cached.
+   * A deck's outline as the shell sees it (each row filled from its first to its last tile): the edges
+   * that face the viewer (south and east sides, merged into runs, in tiles) and the corners for struts
+   * (stern and bow ends of the first and last rows, and the bow). Cached.
+   */
+  private outline(i: number) {
+    const hit = this.outlines.get(i);
+    if (hit) return hit;
+    const b = this.deckBoxes[i];
+    const spans: Array<[number, number] | null> = [];
+    for (let y = b.y0; y <= b.y1; y++) {
+      let [a, z] = [Infinity, -Infinity];
+      for (let x = b.x0; x <= b.x1; x++) if (this.map.at(x, y) !== ' ') [a, z] = [Math.min(a, x), Math.max(z, x)];
+      spans.push(a <= z ? [a, z] : null);
+    }
+    const inside = (x: number, y: number) => {
+      const s = y >= b.y0 && y <= b.y1 ? spans[y - b.y0] : null;
+      return !!s && x >= s[0] && x <= s[1];
+    };
+    const edges: Array<[number, number, number, number]> = [];
+    for (let y = b.y0; y <= b.y1; y++) {
+      // south sides, merged along the row
+      for (let x = b.x0; x <= b.x1; x++) {
+        if (!inside(x, y) || inside(x, y + 1)) continue;
+        const x0 = x;
+        while (x + 1 <= b.x1 && inside(x + 1, y) && !inside(x + 1, y + 1)) x++;
+        edges.push([x0, y + 1, x + 1, y + 1]);
+      }
+      // the east side of the row
+      const s = spans[y - b.y0];
+      if (s) edges.push([s[1] + 1, y, s[1] + 1, y + 1]);
+    }
+    const first = spans.find(Boolean);
+    const last = [...spans].reverse().find(Boolean);
+    const firstY = b.y0 + spans.indexOf(first ?? null);
+    const lastY = b.y0 + spans.lastIndexOf(last ?? null);
+    const struts: Array<[number, number]> = [];
+    if (first && last) struts.push([first[0], firstY], [first[1] + 1, firstY], [last[0], lastY + 1], [last[1] + 1, lastY + 1]);
+    struts.push(this.plateAnchor(i));
+    const out = { edges, struts };
+    this.outlines.set(i, out);
+    return out;
+  }
+  private outlines = new Map<number, { edges: Array<[number, number, number, number]>; struts: Array<[number, number]> }>();
+
+  /**
+   * Where a deck's plate leader ends: the corner of its hull that is rightmost on screen (the bow; a tile
+   * on board, not the corner of its bounding box, which is open space on a round hull like the Falcon's).
+   * The plates stand in the open space right of the ship, clear of the engines and the tower. Cached.
    */
   private plateAnchor(i: number): [number, number] {
     const hit = this.plateAnchors.get(i);
     if (hit) return hit;
     const b = this.deckBoxes[i];
-    let best: [number, number] = [b.x0, b.y1 + 1];
-    let bx = Infinity;
+    let best: [number, number] = [b.x1 + 1, b.y0];
+    let bx = -Infinity;
     for (let y = b.y0; y <= b.y1; y++)
       for (let x = b.x0; x <= b.x1; x++) {
         if (this.map.at(x, y) === ' ') continue;
-        // the tile's bottom-left corner on screen
-        const [sx] = iso(x * 16, (y + 1) * 16);
-        if (sx < bx) [bx, best] = [sx, [x, y + 1]];
+        // the tile's top-right corner on screen
+        const [sx] = iso((x + 1) * 16, y * 16);
+        if (sx > bx) [bx, best] = [sx, [x + 1, y]];
       }
     this.plateAnchors.set(i, best);
     return best;
@@ -1113,11 +1288,11 @@ export class OfficeRenderer {
     const fs = this.textSize(4.6, 11, 16);
     const crew = new Map<number, number>();
     for (const w of this.workers.values()) if (!isNpc(w.id) && !w.leaving) crew.set(this.deckOf(w), (crew.get(this.deckOf(w)) ?? 0) + 1);
-    // One tidy column of plates down the left edge, top deck first, each level's plate level with its
-    // deck's left corner (pushed down only to keep them from overlapping), a thin leader to the corner.
+    // One tidy column of plates down the right edge, top deck first, each level's plate level with its
+    // deck's bow corner (pushed down only to keep them from overlapping), a thin leader to the corner.
     const h = fs * 1.9;
     const gap = 6 * this.dpr;
-    const x0 = 14 * this.dpr;
+    const xr = this.canvas.width - 14 * this.dpr;
     // (laid out from the collapsed ship, without the peek lift, so a plate doesn't move away from the
     // pointer while its deck opens)
     const peek = this.peek;
@@ -1143,7 +1318,7 @@ export class OfficeRenderer {
       ctx.font = this.font(fs * 0.85, 500);
       const sw = sub ? textWidth(ctx, sub) : 0;
       const w = tw + sw + fs * 1.4;
-      const px = x0;
+      const px = xr - w;
       const py = Math.min(this.canvas.height - h - 6 * this.dpr, Math.max(nextY, corner[1] - h / 2));
       nextY = py + h + gap;
       // the leader: out from the plate, then to the deck's corner
@@ -1152,8 +1327,8 @@ export class OfficeRenderer {
       ctx.lineWidth = Math.max(1, this.dpr);
       ctx.beginPath();
       const ly = py + h / 2;
-      const elbow = Math.max(px + w + 8 * this.dpr, corner[0] - 18 * this.dpr);
-      ctx.moveTo(px + w, ly);
+      const elbow = Math.min(px - 8 * this.dpr, corner[0] + 18 * this.dpr);
+      ctx.moveTo(px, ly);
       ctx.lineTo(elbow, ly);
       ctx.lineTo(corner[0], corner[1]);
       ctx.stroke();
@@ -1377,7 +1552,7 @@ export class OfficeRenderer {
         const flick = 0.85 + 0.15 * Math.sin(t / 90 + i * 1.7);
         const [cx, cy] = this.worldScreen(b.x0 - 0.15, y, 6);
         const rad = r * T * s;
-        for (const [k, rgb, al] of [[1.9, '60,140,255', 0.1], [1.35, '90,180,255', 0.25], [1, '170,220,255', 0.55], [0.55, '235,248,255', 0.9]] as const) {
+        for (const [k, rgb, al] of [[1.45, '60,140,255', 0.08], [1.1, '90,180,255', 0.2], [0.8, '170,220,255', 0.5], [0.45, '235,248,255', 0.9]] as const) {
           ctx.fillStyle = `rgba(${rgb},${al * flick})`;
           ctx.beginPath();
           ctx.ellipse(cx - rad * (k - 0.55) * 0.5, cy + rad * (k - 0.55) * 0.12, rad * k * 0.62, rad * k, -0.45, 0, Math.PI * 2);
@@ -1670,6 +1845,7 @@ export class OfficeRenderer {
     this.updateDeckTransition(now);
     this.plateFade += ((this.fullView ? 1 : 0) - this.plateFade) * Math.min(1, dt * 5);
     this.updatePeek(dt);
+    this.updateRoofs(dt);
     if (!this.transitionCamera(now)) {
       const k = Math.min(1, dt * 10);
       this.zoom += (this.targetZoom - this.zoom) * k;
@@ -2890,7 +3066,9 @@ export class OfficeRenderer {
 
     this.screenMode();
     this.decor.drawOverlay(this.holiday, this.decorView(), t);
-    const solid = passes.filter((p) => p.alpha > 0.5);
+    // (room labels and highlights only where you can see in: not on a deck with its roof on)
+    const solid = passes.filter((p) => p.alpha > 0.5 && !this.roofed(p.deck));
+    const withCrew = passes.filter((p) => p.alpha > 0.5);
     const shown = (id: RoomKey | null | undefined): id is RoomKey => !!id && solid.some((p) => p.deck === map.deckOfRoom(id));
     // (a room only the project decks have: the one with people in it, see roomToShow)
     const sel = this.sel.roomId ? this.roomToShow(this.sel.roomId) : null;
@@ -2901,7 +3079,7 @@ export class OfficeRenderer {
 
     this.screenMode();
     this.lastCallouts = [];
-    for (const p of solid)
+    for (const p of withCrew)
       this.withDeck(p.deck, () => {
         const callouts = this.layoutCallouts(p.workers, t);
         this.lastCallouts.push(...callouts);
@@ -2976,6 +3154,18 @@ export class OfficeRenderer {
     // WebGL at night: darken the deck's own pixels (lights stay bright, see PixiCtx.tint) instead of a
     // tinted rectangle over its box, which also darkened the open space around the hull
     if (this.gl) this.gl.ctx.tint = this.nightTint();
+    const roof = map.decks.length > 1 ? (this.roofA[deck] ?? 0) : 0;
+    if (roof >= 0.99) {
+      // closed (seen from outside): just the hull, the superstructure on it and what's mounted outside;
+      // nothing inside needs drawing
+      this.drawShell(deck, 1);
+      this.drawCrewPips(deck, sorted, t);
+      for (const tw of this.towers) if (tw.lower === deck) this.drawTower(tw);
+      this.drawGlassHull(deck);
+      this.drawExterior(deck, t);
+      if (this.gl) this.gl.ctx.tint = null;
+      return;
+    }
     this.planMode();
     // Clip the world (the floor and everything standing on it) to this deck's columns. With WebGL that is
     // left out (everything drawn below is this deck's own already, and a mask costs a stencil pass); only
@@ -3070,6 +3260,12 @@ export class OfficeRenderer {
     this.drawThrows(performance.now(), deck);
     this.drawLiftBeams(sorted, t);
     ctx.restore();
+    if (roof > 0.01) {
+      // the roof closing over it (or opening): the superstructure stands on top of it
+      this.drawShell(deck, roof);
+      this.drawCrewPips(deck, sorted, t);
+      for (const tw of this.towers) if (tw.lower === deck) this.drawTower(tw);
+    }
     this.drawExterior(deck, t);
     if (map.decks.length > 1) this.drawDeckScan(deck, this.deckReveal[deck] ?? 1);
     if (this.gl) this.gl.ctx.tint = null;
@@ -3610,8 +3806,15 @@ export class OfficeRenderer {
       // just above the top of the head (head centre is SPRITE_HEAD; the head is ~5 units tall above it)
       // (a Santa hat adds a good bit on top)
       const hat = this.holiday === 'christmas' && !isNpc(w.id) ? 5 * CHAR_SCALE : 0;
-      const head = { x: b.hx, y: b.hy - (5 * CHAR_SCALE * ISO_ZSCALE + hat) * b.u };
+      let head = { x: b.hx, y: b.hy - (5 * CHAR_SCALE * ISO_ZSCALE + hat) * b.u };
       const isSel = this.sel.workerId === w.id || this.sel.sessionId === w.sessionId;
+      if (this.roofed(this.deckOf(w))) {
+        // under a roof (outside view): only who matters gets a tag, pinned over their spot on the roof
+        // (the rest show as crew pips, see drawCrewPips)
+        if (!(w.status === 'waiting' || isSel || w.id === BOSS_ID)) continue;
+        const [rx, ry] = this.worldScreen(w.x + FOOT_X, w.y + FOOT_Y, WALL_RISE + 2);
+        head = { x: rx, y: ry - 4 * this.dpr };
+      }
       const inSelRoom = roomSel !== null && w.room === roomSel;
 
       const tfs = this.textSize(w.isSub ? 3.4 : 4.2, w.isSub ? 9 : 10, w.isSub ? 12 : 14);
@@ -3697,6 +3900,38 @@ export class OfficeRenderer {
       placed.push(c.box);
     }
     return order.reverse(); // low priority first so important ones draw on top
+  }
+
+  /**
+   * The crew on a deck with its roof on (outside view): a small glowing dot in their colour over their
+   * spot on the roof, pulsing for someone waiting for you. Drawn in the deck's own pass, so the decks
+   * above hide the dots under them. Visitors and the guard aren't shown; the Manager has his tag.
+   */
+  private drawCrewPips(deck: number, workers: Worker[], t: number) {
+    const a = this.roofA[deck] ?? 0;
+    if (a <= 0.5 || this.map.decks.length < 2) return;
+    const { ctx } = this;
+    const r = 3.2 * this.dpr;
+    this.screenMode();
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, (a - 0.5) * 2);
+    for (const w of workers) {
+      if (isNpc(w.id) || w.leaving || this.deckOf(w) !== deck) continue;
+      const [x, y] = this.worldScreen(w.x + FOOT_X, w.y + FOOT_Y, WALL_RISE + 1);
+      const pulse = w.status === 'waiting' ? 1 + 0.35 * Math.sin(t / 180) : 1;
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.beginPath();
+      ctx.arc(x, y + 1.2 * this.dpr, r * 1.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = w.look.color;
+      ctx.beginPath();
+      ctx.arc(x, y, r * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = w.status === 'working' ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = Math.max(1, 0.9 * this.dpr);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   private drawCallout(c: Callout, t: number) {

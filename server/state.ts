@@ -6,6 +6,7 @@ import {
   type RoomId,
 } from '../shared/rooms.config';
 import { displayName, shorten } from '../shared/names';
+import { projectOf } from './project';
 import { randomBytes } from 'node:crypto';
 import {
   REPORT_ACTION,
@@ -73,6 +74,8 @@ export class OfficeState {
   private dismissed = new Set<string>();
   /** Each session's working directory (server only), for waking it with claude --resume. */
   private cwds = new Map<string, string>();
+  /** The configured project folders (office.projects.json), to name sessions' projects after. */
+  projectPaths: () => Array<{ name: string; path: string }> = () => [];
   /** When each session's mailbox hook last asked for mail. */
   private lastPollAt = new Map<string, number>();
 
@@ -118,7 +121,7 @@ export class OfficeState {
    * The permission hook hands over a request. The worker who asks heads up to the Manager's desk and
    * waits there for your decision. Returns its id.
    */
-  askPermission(req: { sessionId: string; agentId?: string; tool: string; summary: string; detail?: string; always?: string }): string {
+  askPermission(req: { sessionId: string; agentId?: string; tool: string; summary: string; detail?: string; always?: string; inTerminal?: boolean }): string {
     const now = Date.now();
     const s = this.sessions.get(req.sessionId);
     const sub = req.agentId ? s?.subagents.find((a) => a.id === req.agentId) : undefined;
@@ -129,6 +132,7 @@ export class OfficeState {
       project: s?.project ?? 'unknown',
       by: sub?.agentType,
       ts: now,
+      ...(req.inTerminal ? { inTerminal: true } : {}),
       tool: req.tool,
       summary: req.summary,
       detail: req.detail,
@@ -143,7 +147,7 @@ export class OfficeState {
       w.action = `🔐 Needs your OK: ${shorten(req.summary, 60)}`;
       w.lastSeen = now;
       this.emitSession(s);
-      this.addLog(s, sub, 'Permission', `🔐 Asks permission: ${shorten(req.summary, 80)} (decide at the Manager)`, 'reception', now);
+      this.addLog(s, sub, 'Permission', `🔐 Asks permission: ${shorten(req.summary, 80)} (${req.inTerminal ? 'answer in the terminal' : 'decide at the Manager'})`, 'reception', now);
     }
     return p.id;
   }
@@ -167,6 +171,7 @@ export class OfficeState {
   decidePermission(id: string, behavior: unknown, always: unknown, message: unknown): string | null {
     const p = this.permissions.get(id);
     if (!p) return 'that request is no longer waiting';
+    if (p.inTerminal) return 'answer this one in the terminal';
     if (behavior !== 'allow' && behavior !== 'deny') return 'allow or deny';
     const d: PermissionDecision =
       behavior === 'allow'
@@ -236,7 +241,7 @@ export class OfficeState {
   }
 
   /** The question hook hands over an AskUserQuestion call. Returns its id. */
-  askQuestion(sessionId: string, agentId: string | undefined, questions: AskedQuestion[]): string {
+  askQuestion(sessionId: string, agentId: string | undefined, questions: AskedQuestion[], inTerminal = false): string {
     const now = Date.now();
     const s = this.sessions.get(sessionId);
     const sub = agentId ? s?.subagents.find((a) => a.id === agentId) : undefined;
@@ -248,10 +253,11 @@ export class OfficeState {
       by: sub?.agentType,
       ts: now,
       questions,
+      ...(inTerminal ? { inTerminal: true } : {}),
     };
     this.questions.set(q.id, q);
     this.emitQuestions();
-    if (s) this.addLog(s, sub, 'Question', `❓ Has a question for you (answer at the Manager)`, 'reception', now);
+    if (s) this.addLog(s, sub, 'Question', `❓ Has a question for you (answer ${inTerminal ? 'in the terminal' : 'at the Manager'})`, 'reception', now);
     return q.id;
   }
 
@@ -274,6 +280,7 @@ export class OfficeState {
   answerQuestion(id: string, answers: unknown): string | null {
     const q = this.questions.get(id);
     if (!q) return 'that question is no longer waiting';
+    if (q.inTerminal) return 'answer this one in the terminal';
     if (!answers || typeof answers !== 'object') return 'no answers';
     const out: Record<string, string> = {};
     for (const item of q.questions) {
@@ -418,9 +425,13 @@ export class OfficeState {
     }
 
     const session = this.sessions.get(e.session_id) ?? this.createSession(e, now);
-    if (e.project) session.project = e.project;
-    if (e.title) session.title = e.title;
     if (e.cwd) this.cwds.set(session.id, e.cwd);
+    // the project (and with it the deck) comes from the session's folder once we know it, so all of a
+    // project's sessions share one name; until then the hook's own guess
+    const cwd = this.cwds.get(session.id);
+    const project = cwd ? projectOf(cwd, this.projectPaths()) : e.project;
+    if (project) session.project = project;
+    if (e.title) session.title = e.title;
     session.lastSeen = now;
     if (session.asleep) {
       // Activity: they're up again (you typed in their terminal, or the guard woke them).

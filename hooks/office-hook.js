@@ -18,7 +18,8 @@
  * Exception: on Stop, Claude's final message of the turn is sent as a report for the Manager's
  * inbox. It only goes to the local office server (127.0.0.1), which keeps it in memory.
  * Set OFFICE_REPORTS=0 to turn this off.
- * The full working directory is sent on a few events so the office can wake a sleeping session.
+ * The session's folder is sent (only to the local server) so the office can put all sessions of a
+ * project on its deck and wake a sleeping session.
  */
 'use strict';
 
@@ -89,6 +90,42 @@ function redact(cmd) {
     .trim();
 }
 
+/**
+ * The project a session works in, named after its root folder, so every session of a project gets the
+ * same name (and the same deck) wherever it is: Claude Code's project folder (CLAUDE_PROJECT_DIR, the
+ * folder it started in) rather than the current one, walked up to the git repository's top, and a git
+ * worktree (its `.git` is a file pointing into the main repository's `.git/worktrees/`) counts as the
+ * main repository.
+ */
+function projectName(h, path) {
+  const fs = require('fs');
+  let dir = process.env.CLAUDE_PROJECT_DIR || (typeof h.cwd === 'string' ? h.cwd : '');
+  if (!dir) return undefined;
+  dir = path.resolve(dir);
+  for (let d = dir, i = 0; i < 40; i++) {
+    const git = path.join(d, '.git');
+    try {
+      const st = fs.statSync(git);
+      if (st.isDirectory()) return path.basename(d);
+      const m = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(git, 'utf8'));
+      if (m) {
+        const gd = path.resolve(d, m[1].trim());
+        const wt = gd.lastIndexOf(`${path.sep}.git${path.sep}worktrees${path.sep}`);
+        return path.basename(wt >= 0 ? gd.slice(0, wt) : d);
+      }
+      return path.basename(d);
+    } catch {
+      /* no .git here: look further up */
+    }
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  // no repository: a Claude Code worktree folder still belongs to the project above it
+  const wt = dir.indexOf(`${path.sep}.claude${path.sep}worktrees${path.sep}`);
+  return path.basename(wt >= 0 ? dir.slice(0, wt) : dir);
+}
+
 function build(h, path) {
   const tool = str(h.tool_name, 120);
   const input = h.tool_input && typeof h.tool_input === 'object' ? h.tool_input : {};
@@ -97,7 +134,7 @@ function build(h, path) {
     session_id: str(h.session_id),
     event: str(h.hook_event_name, 60),
     ts: Date.now(),
-    project: typeof h.cwd === 'string' ? str(path.basename(h.cwd), 120) : undefined,
+    project: str(projectName(h, path), 120),
     tool,
     agent_id: str(h.agent_id, 120),
     agent_type: str(h.agent_type, 120),
@@ -106,9 +143,10 @@ function build(h, path) {
     notification_type: str(h.notification_type, 60),
     error: str(h.error, 40), // StopFailure: error type enum (PostToolUseFailure's error text is cut short too)
     title: str(h.session_title, 120), // SessionStart / UserPromptSubmit, when the session has one
-    // Full working directory, only on SessionStart / UserPromptSubmit / Stop: the local server uses it
-    // to wake a sleeping session (claude --resume) in a folder listed in office.projects.json.
-    cwd: ['SessionStart', 'UserPromptSubmit', 'Stop'].includes(h.hook_event_name) ? str(h.cwd, 4096) : undefined,
+    // The session's folder (Claude Code's project folder, where it started; else the current one): the
+    // local server names the session's project (and so its deck) after it, and uses it to wake a sleeping
+    // session (claude --resume) in a folder listed in office.projects.json.
+    cwd: str(process.env.CLAUDE_PROJECT_DIR, 4096) ?? str(h.cwd, 4096),
   };
 
   if (tool && FILE_TOOLS.has(tool)) {

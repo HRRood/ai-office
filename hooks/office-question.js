@@ -6,16 +6,20 @@
  * office so you can answer it at the Manager, then gives Claude your answers by returning the
  * tool input with `answers` filled in (documented PreToolUse `updatedInput`).
  *
- * The question only waits for the office when the office page is open in a browser. Otherwise,
- * or when you press "Answer in terminal", the hook exits silently and Claude Code shows its normal
- * question dialog.
+ * In a terminal session the hook only tells the office about the question and exits at once, so
+ * Claude Code shows its own dialog straight away and you answer it there. The office shows the same
+ * question (read-only) until the session moves on: Claude Code has no way for another program to
+ * answer a dialog that is already open.
+ *
+ * Background runs the office starts (CLAUDE_OFFICE_HEADLESS=1) have no terminal: there, and with
+ * OFFICE_QUESTIONS=wait, the hook waits for your answer at the Manager while the office page is open.
  *
  * Contract:
  *   - prints to stdout only to deliver answers (one JSON object)
  *   - always exits 0
  *   - plain Node, no dependencies
  *
- * Env: OFFICE_QUESTIONS=0 turns it off; OFFICE_QUESTION_WAIT_S sets how long to wait (default 600).
+ * Env: OFFICE_QUESTIONS=0 turns it off, OFFICE_QUESTIONS=wait always waits for the office; OFFICE_QUESTION_WAIT_S sets how long to wait (default 600).
  */
 'use strict';
 
@@ -25,6 +29,8 @@ const PORT = Number(process.env.OFFICE_PORT) || 4317;
 const POLL_MS = 1000;
 const WAIT_MS = (Number(process.env.OFFICE_QUESTION_WAIT_S) || 600) * 1000; // hook timeout is 900 s
 const MAX_FAILURES = 15;
+/** Wait for an answer from the office instead of leaving the question to the terminal. */
+const WAIT = process.env.CLAUDE_OFFICE_HEADLESS === '1' || process.env.OFFICE_QUESTIONS === 'wait';
 
 const quit = () => process.exit(0);
 process.on('uncaughtException', quit);
@@ -107,7 +113,9 @@ async function main(h) {
     session_id: h.session_id,
     agent_id: typeof h.agent_id === 'string' ? h.agent_id : undefined,
     questions,
+    in_terminal: !WAIT,
   });
+  if (!WAIT) return quit(); // the terminal shows the question now; the office only shows it too
   // 204: nobody has the office open, so answer in the terminal as usual.
   if (reg.status !== 201 || typeof reg.json?.id !== 'string') return quit();
   const id = reg.json.id;

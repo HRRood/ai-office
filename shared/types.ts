@@ -45,6 +45,8 @@ export interface PendingQuestion {
   by?: string;
   ts: number;
   questions: AskedQuestion[];
+  /** Claude Code shows it in its terminal and is answered there; the office only shows it. */
+  inTerminal?: boolean;
 }
 
 /** A permission Claude Code would ask you for, waiting for your decision at the Manager's desk. */
@@ -57,6 +59,8 @@ export interface PendingPermission {
   /** Asked for by a helper (subagent type), if it wasn't the session itself. */
   by?: string;
   ts: number;
+  /** Claude Code asks in its terminal and is answered there; the office only shows it. */
+  inTerminal?: boolean;
   tool: string;
   /** One line: what it wants to do ("npm test", "Edit src/app.ts"). */
   summary: string;

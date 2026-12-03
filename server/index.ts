@@ -26,6 +26,13 @@ const TOKEN = randomBytes(24).toString('hex');
 
 const office = new OfficeState(broadcast);
 const launcher = new Launcher(office);
+// sessions are named after the configured project their folder is in (read again every few seconds, so
+// edits to office.projects.json apply without a restart)
+let projectCache = { at: 0, list: [] as Array<{ name: string; path: string }> };
+office.projectPaths = () => {
+  if (Date.now() - projectCache.at > 5000) projectCache = { at: Date.now(), list: launcher.projectPaths() };
+  return projectCache.list;
+};
 /** Today's spend, from Claude Code's transcripts (OFFICE_COSTS=0 turns it off). */
 const costs = new CostTracker((cost) => broadcast({ type: 'cost', cost }));
 costs.start();
@@ -264,9 +271,11 @@ app.post('/question', express.json({ limit: '128kb' }), (req, res) => {
   const sessionId = s(req.body?.session_id);
   const questions = parseQuestions(req.body?.questions);
   if (!sessionId || !questions.length) return res.status(400).json({ error: 'invalid question' });
-  if (!officeOpen()) return res.status(204).end();
-  const id = office.askQuestion(sessionId, s(req.body?.agent_id, 120), questions);
-  console.log(`❓ question from ${sessionId.slice(0, 8)} waiting at the Manager`);
+  // in_terminal: the terminal asks and is answered there; the office shows it even if opened later.
+  const inTerminal = req.body?.in_terminal === true;
+  if (!inTerminal && !officeOpen()) return res.status(204).end();
+  const id = office.askQuestion(sessionId, s(req.body?.agent_id, 120), questions, inTerminal);
+  console.log(`❓ question from ${sessionId.slice(0, 8)} ${inTerminal ? 'asked in the terminal' : 'waiting at the Manager'}`);
   res.status(201).json({ id });
 });
 
@@ -306,8 +315,10 @@ app.post('/permission', express.json({ limit: '256kb' }), (req, res) => {
   const tool = s(req.body?.tool, 200);
   const summary = s(req.body?.summary, 500);
   if (!sessionId || !tool || !summary) return res.status(400).json({ error: 'invalid permission request' });
-  if (!officeOpen()) return res.status(204).end();
+  const inTerminal = req.body?.in_terminal === true;
+  if (!inTerminal && !officeOpen()) return res.status(204).end();
   const id = office.askPermission({
+    inTerminal,
     sessionId,
     agentId: s(req.body?.agent_id, 120),
     tool,
@@ -315,7 +326,7 @@ app.post('/permission', express.json({ limit: '256kb' }), (req, res) => {
     detail: s(req.body?.detail, 8000),
     always: s(req.body?.always, 300),
   });
-  console.log(`🔐 permission request from ${sessionId.slice(0, 8)} (${tool}) waiting at the Manager`);
+  console.log(`🔐 permission request from ${sessionId.slice(0, 8)} (${tool}) ${inTerminal ? 'asked in the terminal' : 'waiting at the Manager'}`);
   res.status(201).json({ id });
 });
 

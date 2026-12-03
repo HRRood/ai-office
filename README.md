@@ -1,13 +1,22 @@
 # Claude Office
 
-A realtime, top-down pixel-art space-station office that visualizes your Claude Code activity.
-Every active Claude Code session, in any project on your machine, shows up as a crew member who
-walks to the room matching what Claude is doing, with a speech bubble showing the current action.
-Subagents appear as small helper droids that walk out of the meeting room.
+A realtime pixel-art starship that visualizes your Claude Code activity. Every active Claude Code
+session, in any project on your machine, shows up as a crew member who walks to the room matching what
+Claude is doing, with a speech bubble showing the current action. Each project gets its own deck,
+subagents appear as small helper droids that walk out of the meeting room, and the Manager on the
+bridge collects reports, questions and permission requests so you can handle them from the browser.
+
+Two ships are included: the **Millennium Falcon** (default) and an **Imperial-class Star Destroyer**.
 
 ```
 Claude Code ──hook (node)──▶ POST 127.0.0.1:4317/event ──▶ server (in-memory state) ──ws──▶ browser (canvas)
 ```
+
+> **House rule for every layout: the Dev Room and the Server Room are always joined by a secret door.**
+> Wherever a deck has both a Dev Room (`workshop`) and a Server Room (`serverRoom`), they share a wall
+> with a secret door `X` in it (the floor of one room on one side, the other's on the opposite side).
+> This holds on every ship and every project deck, and for any new or redesigned layout. `npm run
+> check:maps` fails when a deck breaks it.
 
 ## Quick start
 
@@ -59,17 +68,20 @@ npm run dev
 | --- | --- |
 | `npm run dev` | server (auto-restarts) + Vite frontend |
 | `npm run dev:server` / `npm run dev:web` | either half on its own |
-| `npm run install-hooks` | add our hooks to your user-level Claude Code settings |
-| `npm run uninstall-hooks` | remove only our hooks |
+| `npm run server` | the server once, without watching for changes |
+| `npm run install-hooks` | add our hooks to your user-level Claude Code settings (`-- --statusline` also adds the statusline bridge) |
+| `npm run uninstall-hooks` | remove only our hooks (and the statusline bridge) |
 | `npm run simulate` | fake events for testing |
 | `npm run typecheck` | TypeScript, server + web |
+| `npm run check:maps` | check every layout: reachability, lifts, the Manager's seat, the secret door rule |
 | `npm run build` | production build of the frontend into `dist/` |
 
 ## Reports
 
 When a session finishes a turn, its worker walks Claude's final message over to the Manager's Office
 and hands it in before their coffee break. The Manager's name tag shows 📄 with the number of unread
-reports. Press **E** next to him (or click **📄 Reports** in the header) to read them. The server keeps
+reports. Press **E** next to him (or click **📄 Reports** in the header) to read them, rendered as
+Markdown (headings, lists, code, tables and links). The server keeps
 the last 50 reports in memory only: they're gone when it restarts, and they aren't included in the
 `/state` debug endpoint.
 
@@ -143,12 +155,16 @@ Sleepers go home after a day without activity. Typing in a sleeper's terminal wa
 When Claude asks you something with its question dialog (`AskUserQuestion`), the worker walks to the
 Manager's Office, the Manager's name tag shows ❓, and a **❓ Questions** button appears in the header.
 Press **E** next to the Manager (or click the button), pick the options or type your own answer, and
-**Send answer**. Claude continues with your answers as if you'd picked them in the terminal.
+**Send answer**. Claude continues with your answers as if you'd picked them in the terminal. Talking to
+the waiting worker themselves (E next to them, or clicking them) opens the same dialog with their
+question first; the same goes for a worker waiting on a permission request.
 
-- This only happens while the office page is open. Otherwise the question appears in the terminal as
-  usual.
-- While a question waits at the Manager, the terminal doesn't show it. Click **Answer in terminal**
-  to hand it back; after 10 minutes without an answer it goes back to the terminal by itself
+- **Terminal sessions:** the question shows in the terminal straight away and you answer it there. The
+  office shows the same question (read-only) until you've answered. Claude Code has no way for another
+  program to answer a dialog that's already open, so a question can't be answerable in both places at once.
+- **Background runs the office starts** (no terminal), or any session with `OFFICE_QUESTIONS=wait`: while
+  the office page is open the question waits at the Manager and you answer it there. **Answer in
+  terminal** hands it back; after 10 minutes without an answer it goes back by itself
   (`OFFICE_QUESTION_WAIT_S` changes that).
 - It's a separate hook (`hooks/office-question.js`, `PreToolUse` for `AskUserQuestion`). Run
   `npm run install-hooks` again to add it, and set `OFFICE_QUESTIONS=0` to turn it off.
@@ -168,7 +184,10 @@ then choose:
 
 Details:
 
-- Like questions, this only happens while the office page is open. Otherwise you get the normal prompt.
+- Like questions: in a terminal session the prompt shows in the terminal straight away and the office
+  only shows the request (read-only) until the tool runs or the session moves on. Deciding on the bridge
+  is for background runs the office starts, or sessions with `OFFICE_PERMISSIONS=wait`, while the office
+  page is open.
 - If nobody decides within 5 minutes (`OFFICE_PERMISSION_WAIT_S`), the request goes back to the terminal.
 - Decisions need the page's access token and a localhost origin, like the settings terminal, so other
   websites can't approve anything.
@@ -221,10 +240,10 @@ ever sees names and folder names, never full paths. The file is reread on every 
 | Key | Meaning |
 | --- | --- |
 | `projects` | `[{ "name": "…", "path": "/absolute/path" }]` |
-| `permissionMode` | what runs may do without asking: `default`, `acceptEdits` (default: may edit files in the project), `plan`, … |
+| `permissionMode` | what runs may do without asking: `default` (used when the key is missing), `acceptEdits` (may edit files in the project; the example's choice), `plan`, `auto`, `dontAsk` or `bypassPermissions` |
 | `allowedTools` | extra tools allowed without asking, e.g. `["Bash(npm test:*)"]` |
 | `claudePath` | the `claude` binary (default: `claude` on PATH) |
-| `maxConcurrent` | max background runs at once (default 3) |
+| `maxConcurrent` | max background runs at once (default 3, at most 10) |
 
 Background runs can't show permission prompts, so anything the mode and `allowedTools` don't allow is
 refused. Prompts go through stdin, never the command line. Launching needs the same secret token as
@@ -245,8 +264,9 @@ Code wakes the session with it (even when it's idle at the prompt).
   next turn.
 
 Sending is protected. The server makes a random token at startup and gives it only to localhost
-pages over the origin-checked WebSocket. Every action endpoint (`/prompt`, `/launch`, `/projects`,
-`/dismiss`) requires that token, and CORS is only granted to localhost origins. Prompts are kept in
+pages over the origin-checked WebSocket. Every action endpoint requires that token: `/prompt`,
+`/launch`, `/projects`, `/dismiss`, `/wake`, `/reports/*`, `/settings/*`, `/agents/*` and the answer /
+decide / release endpoints for questions and permissions. CORS is only granted to localhost origins. Prompts are kept in
 memory until they're delivered, and never written to disk.
 
 ## How the hooks are installed and removed
@@ -269,8 +289,9 @@ Each entry looks like this:
 There are also these extra entries:
 
 - A `Stop` entry for the mailbox: `{ "args": ["…/hooks/office-mailbox.js"], "asyncRewake": true, "timeout": 3600 }`.
-- A `PreToolUse` entry for `AskUserQuestion` (`office-question.js`).
+- A synchronous `PreToolUse` entry for `AskUserQuestion` (`office-question.js`, timeout 900).
 - A synchronous `PermissionRequest` entry (`office-permission.js`, timeout 600).
+- With `--statusline`: a `statusLine` command (`office-statusline.js`) in front of your own.
 
 Events: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`,
 `PermissionRequest`, `Notification`, `SubagentStart`, `SubagentStop`, `Stop`, `StopFailure`, `SessionEnd`.
@@ -299,14 +320,16 @@ If the office server isn't running, events are dropped silently.
 
 Only metadata leaves the hook, and only to `127.0.0.1`:
 
-- session id, event name, tool name, project name (basename of the working directory)
+- session id, event name, tool name, project name (the name of the git repository the session's folder
+  is in, a worktree counting as its main repository; without a repository, the folder's own name)
 - the file **basename** for Read/Edit/Write/MultiEdit/NotebookEdit
 - the **session title** (Claude Code's name for the session, as in `/resume`), so workers can be named
   after their session. Titles are usually a short summary of the session's first prompt.
 - the first **40 characters** of Bash commands, with obvious secrets masked
   (`API_KEY=***`, `Bearer ***`)
 - subagent id/type, notification type, session start/end reason, timestamp
-- the full **working directory** on `SessionStart`, `UserPromptSubmit` and `Stop`, so the guard can
+- the session's full **folder** on every event (Claude Code's project folder, `CLAUDE_PROJECT_DIR`, else
+  the working directory), so the server can put the session on its project's deck and the guard can
   wake a sleeping session there (it stays on the server and isn't shown in the page)
 - on `Stop` only: Claude's **final message of the turn**, as a report for the Manager's inbox (see
   [Reports](#reports)). Set `OFFICE_REPORTS=0` in your environment to turn this off.
@@ -320,9 +343,12 @@ WebSocket connections from localhost pages. Other websites can't read your activ
 
 ## What you'll see
 
-The office is a weathered "used future" space station in 3/4 perspective: worn deck plating, ribbed
+The office is a weathered "used future" starship in 3/4 perspective: worn deck plating, ribbed
 bulkheads, amber console screens, blast-door frames, and viewports that now and then make a hyperspace
 jump. All characters are original designs.
+
+The work rooms below are on each project's own deck (see **A deck per project**); the Manager's
+Office (the bridge or cockpit) and the Lounge are shared on the main deck.
 
 | Activity | Room |
 | --- | --- |
@@ -383,6 +409,8 @@ jump. All characters are original designs.
   The card shows what they're doing now, which room they're in, their recent actions and their
   helpers. Helpers can be selected on their own. **Follow** keeps the camera on them as they walk
   (or double-click the worker); dragging the map stops following. **Esc** clears the selection.
+- **Billiards:** walk up to the carom table in the lounge and press **E** for a game of carom
+  billiards (three balls, no pockets; straight carom or three-cushion).
 - **After hours (16:30–00:00):** anyone with nothing to do (resting or idle) heads to the
   **Cantina**, which is the Lounge with its neon sign on. They dance to the jukebox with a beer, take
   sips, and shout "Cheers!", under sweeping disco lights and floating music notes. As soon as a
@@ -528,11 +556,17 @@ through doors and lifts, a seat for the Manager, lift pads linked, and so on).
 
 The ship is one 3D model, and the **Full ship** outside view (where it starts, also ⤢) shows it whole,
 collapsed, as one compact ship: the bridge on its tower above the stern, the main deck as the hull, and
-the project decks as the levels right under it, centred under the hull. A column of name plates down
-the left, top deck first, one per deck with how many are aboard, points at each level. Point at a
-plate (or a deck) and the ship opens at that floor: the decks above lift off and dim, so you look down
-into it. Click it and the floor opens all the way: the decks above fly away and you go inside. Out there
-only name tags show (and the bubble of anyone waiting for you). Inside, you see one deck: the **Main Deck /
+the project decks as the levels right under it, centred under the hull.
+
+- **Closed by default:** from out there every deck has its roof on, so you see a clean ship, not a
+  jumble of rooms.
+  - The crew show as small dots in their colour on the roof; the dot pulses for someone waiting for you.
+  - Only the Manager, anyone waiting for you and whoever you selected keep their name tag.
+- **Name plates:** a column down the right, top deck first, one per deck with how many are aboard,
+  points at each level's bow.
+- **Point at a plate (or a deck):** that floor opens as a cutaway with its rooms and crew. The decks
+  above it lift off and dim, so you look down into it.
+- **Click it:** the floor opens all the way, the decks above fly away, and you go inside. Inside, you see one deck: the **Main Deck /
 Command Deck** buttons (top left), **R / PageUp** and **F / PageDown**, following someone, or clicking
 a room take you there; zooming never changes the deck. Changing decks plays a short lift sequence: the
 camera dollies out and back in, the deck you leave drops away (the Main Deck sinks, the bridge flies
@@ -540,9 +574,17 @@ up), the one you go to swoops into place while a holographic scan line builds it
 light streaks rush past. The camera rides the lift with whoever it follows.
 
 **A deck per project.** When sessions of a project come aboard, the project gets its own deck (up to
-four on either ship), named after it and hanging below the main deck in the ship model. Its workers do
+twelve on either ship), named after it and hanging below the main deck in the ship model. All sessions
+of a project share its deck. The server works out the project from the session's folder (the folder
+Claude Code started in): a folder listed in `office.projects.json`, or anything inside it, is that
+project under its name there; any other folder belongs to the git repository it's in (a git worktree
+counts as its main repository, so it's matched against `office.projects.json` too), named after the
+repository's folder. So sessions in subfolders and worktrees of a project all land on its deck. Its workers do
 all their work there: Dev Room, Library, Server Room, Research, Briefing/Planning, Meeting, Comms
-(MCP tools) and an ops floor (any other tool), around a turbolift lobby and a corridor. The main deck
+(MCP tools) and an ops floor (any other tool), around a turbolift lobby and a corridor. Every project
+deck has the main deck's outline (tile for tile, solid hull plating where there are no rooms), so in the
+full-ship view the levels stack into one ship, joined by glass that follows the hull; only the layout
+inside differs. The main deck
 keeps only the shared rooms (the Manager, lounge, quarters, archive, commons). The hub turbolift (the
 Hangar Bay's on the Star Destroyer, the ladder well's on the Falcon) goes to every deck: step on it and
 pick one (or press its number). A deck is freed once its project has nobody aboard. The decks come from
@@ -608,20 +650,30 @@ In development, frames over 50 ms are logged in the console as `[office] long fr
 ```
 hooks/office-hook.js         activity hook (plain Node, CommonJS, zero deps)
 hooks/office-mailbox.js      Stop hook that delivers prompts you send from the office
-scripts/                     install / uninstall / simulate
+hooks/office-question.js     PreToolUse hook: AskUserQuestion at the Manager
+hooks/office-permission.js   PermissionRequest hook: approvals on the bridge
+hooks/office-statusline.js   optional statusline bridge (plan limits, context, cost)
+scripts/                     install / uninstall hooks (hooks-lib.mjs), simulate, check-maps.ts
 shared/rooms.config.ts       room mapping + bubble text (server + web)
 shared/names.ts              session naming + shortening
 shared/types.ts              event + state types
-server/state.ts              session state machine, mailbox
-server/launcher.ts           background sessions started by the Manager
 server/index.ts              Express + ws, endpoints and security checks
+server/state.ts              session state machine, mailbox, reports, questions, permissions
+server/project.ts            which project (and deck) a session's folder belongs to
+server/launcher.ts           background sessions started by the Manager
+server/costs.ts              today's spend from Claude Code's transcripts, API prices
+server/settings.ts           the Archive's settings files
+server/agents.ts             the Archive's sub-agent files
 office.projects.example.json template for your (git-ignored) office.projects.json
-web/src/map.json             office layout (Millennium Falcon, the default)
+web/src/map.json             ship layout (Millennium Falcon, the default)
 web/src/map.star-destroyer.json  Star Destroyer layout
-web/src/engine/              map, A* pathfinding, tile + sprite art, holidays, canvas renderer
+web/src/engine/              map, A* pathfinding, tile + sprite art, 3D ship model, holidays, renderer
+web/src/engine/imperial.ts   the Star Destroyer's furniture and decorations
 web/src/engine/pixiCtx.ts    Canvas 2D-style adapter that draws the world with PixiJS (WebGL)
-web/src/components/          canvas, side panel, talk + launch dialogs
+web/src/components/          canvas, side panel, and the dialogs: prompt, Manager, launch, reports,
+                             questions, approvals, command screens, settings, sub-agents, billiards
 ideas.md                     feature ideas checklist (built + backlog)
+TODO.md                      what to build next
 ```
 
 ## Troubleshooting
